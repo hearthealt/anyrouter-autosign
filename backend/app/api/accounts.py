@@ -20,6 +20,7 @@ from app.services import (
     build_transient_credential,
     execute_with_session_refresh,
     has_login_credentials,
+    is_auth_failure_message,
     load_auth_data,
     refresh_account_user_cache,
     resolve_session_cookie,
@@ -31,7 +32,9 @@ from app.services.newapi_credentials import (
     ROTATE_KEY_ACCESS_EXPIRES_AT,
     ROTATE_KEY_ACCESS_TOKEN,
     ROTATE_KEY_REFRESH_TOKEN,
+    SCHEME_LEGACY_COOKIE,
     SCHEME_REFRESH,
+    RefreshCredential,
     decode_access_token_expiry,
 )
 from app.utils import (
@@ -894,54 +897,84 @@ def update_account(
             new_api_auth_data = account.auth_data
             auth_data_dict = load_auth_data(account)
 
-        if new_api_auth_type and not prefer_login:
-            # 已有 PAT / refresh token，不需要 session cookie 也不需要登录
-            session_result: Dict[str, Any] = {}
-        else:
-            resolved, session_result = resolve_session_cookie(
-                base_url=platform_config["base_url"],
-                session_cookie=clean_optional_str(updates.get("session_cookie", account.session_cookie)),
-                login_username=login_username,
-                login_password=login_password,
-                prefer_login=prefer_login,
+        # 仅在启用原平台账号且没有替换凭证时，用保存的账号密码兜底一次。
+        can_retry_login = (
+            updates.get("is_active") is True
+            and not account.is_active
+            and target_platform.id == account.platform_id
+            and bool(login_username and login_password)
+            and not prefer_login
+            and not updates.get("clear_auth_data")
+            and "session_cookie" not in updates
+            and "auth_data" not in updates
+            and updates.get("auth_type", account.auth_type) == account.auth_type
+        )
+        session_cookie = clean_optional_str(updates.get("session_cookie", account.session_cookie))
+        for retry_login in (False, True):
+            if new_api_auth_type and not (prefer_login or retry_login):
+                session_result: Dict[str, Any] = {}
+            else:
+                resolved, session_result = resolve_session_cookie(
+                    base_url=platform_config["base_url"],
+                    session_cookie=None if retry_login else session_cookie,
+                    login_username=login_username,
+                    login_password=login_password,
+                    prefer_login=prefer_login or retry_login,
+                    proxy_mode=proxy_mode,
+                    proxy_url=proxy_url,
+                )
+                if not resolved:
+                    raise HTTPException(status_code=400, detail=session_result.get("message", "凭证验证失败"))
+                scheme = session_result.get("auth_scheme")
+                if scheme == SCHEME_REFRESH:
+                    new_api_auth_type = SCHEME_REFRESH
+                    auth_data_dict = {
+                        ROTATE_KEY_REFRESH_TOKEN: session_result.get(ROTATE_KEY_REFRESH_TOKEN) or "",
+                        ROTATE_KEY_ACCESS_TOKEN: session_result.get(ROTATE_KEY_ACCESS_TOKEN) or "",
+                        ROTATE_KEY_ACCESS_EXPIRES_AT: int(session_result.get(ROTATE_KEY_ACCESS_EXPIRES_AT) or 0),
+                    }
+                    _, new_api_auth_data = serialize_auth_data(auth_data_dict)
+                elif scheme == SCHEME_LEGACY_COOKIE:
+                    new_api_auth_type, new_api_auth_data, auth_data_dict = None, None, {}
+                if not user_id_value:
+                    user_id_value = clean_optional_str(session_result.get("user_id"))
+
+            rotated: Dict[str, Any] = {}
+            credential = build_transient_credential(
+                platform_config["base_url"],
+                new_api_auth_type,
+                auth_data_dict,
+                session_result.get("session_cookie", ""),
+                user_id=user_id_value or None,
+                proxy_mode=proxy_mode,
+                proxy_url=proxy_url,
+                on_rotate=rotated.update,
+            )
+            success, user_info = anrouter_service.get_user_info(
+                credential,
+                user_id_value or "",
+                platform_config["base_url"],
+                user_api=platform_config["user_api"],
+                console_url=platform_config["console_url"],
                 proxy_mode=proxy_mode,
                 proxy_url=proxy_url,
             )
-            if not resolved:
-                raise HTTPException(status_code=400, detail=session_result.get("message", "凭证验证失败"))
-            if session_result.get("auth_scheme") == SCHEME_REFRESH:
-                new_api_auth_type = SCHEME_REFRESH
-                auth_data_dict = {
-                    ROTATE_KEY_REFRESH_TOKEN: session_result.get(ROTATE_KEY_REFRESH_TOKEN) or "",
-                    ROTATE_KEY_ACCESS_TOKEN: session_result.get(ROTATE_KEY_ACCESS_TOKEN) or "",
-                    ROTATE_KEY_ACCESS_EXPIRES_AT: int(session_result.get(ROTATE_KEY_ACCESS_EXPIRES_AT) or 0),
-                }
-                _, new_api_auth_data = serialize_auth_data(auth_data_dict)
-            if not user_id_value:
-                user_id_value = clean_optional_str(session_result.get("user_id"))
+            if success:
+                if retry_login and account.anrouter_user_id:
+                    remote_user_id = user_info.get("id") or session_result.get("user_id")
+                    if remote_user_id is not None and str(remote_user_id) != str(account.anrouter_user_id):
+                        raise HTTPException(status_code=400, detail="重新登录的用户与当前账号不一致，请检查已保存的登录账号")
+                break
 
-        rotated: Dict[str, Any] = {}
-        credential = build_transient_credential(
-            platform_config["base_url"],
-            new_api_auth_type,
-            auth_data_dict,
-            session_result.get("session_cookie", ""),
-            user_id=user_id_value or None,
-            proxy_mode=proxy_mode,
-            proxy_url=proxy_url,
-            on_rotate=rotated.update,
-        )
-        success, user_info = anrouter_service.get_user_info(
-            credential,
-            user_id_value or "",
-            platform_config["base_url"],
-            user_api=platform_config["user_api"],
-            console_url=platform_config["console_url"],
-            proxy_mode=proxy_mode,
-            proxy_url=proxy_url,
-        )
-        if not success:
-            raise HTTPException(status_code=400, detail=user_info.get("message", "凭证验证失败"))
+            message = user_info.get("message") or "凭证验证失败"
+            auth_failed = not credential.is_usable or (
+                isinstance(message, str) and is_auth_failure_message(message)
+            )
+            if can_retry_login and not retry_login and not session_result.get("auth_scheme") and auth_failed:
+                continue
+            if auth_failed and isinstance(credential, RefreshCredential) and credential.last_error:
+                message = f"刷新登录令牌失败：{credential.last_error}"
+            raise HTTPException(status_code=400, detail=message)
 
         # 令牌方案走到这里才知道 User ID：从校验响应里回填
         if not user_id_value:

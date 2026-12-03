@@ -12,6 +12,7 @@ new-api 双方案鉴权的离线自检脚本。
 6. 令牌方式无需填 User ID：从校验响应回填
 7. API 层：令牌 payload 真正落库，且存的是轮换后的新值
 8. 备份往返：令牌凭证不会丢，脱敏导出不含明文
+9. 重新启用账号：续期返回挑战页时用保存的账号密码重登；无密码则保持禁用并说明原因
 
 用法::
 
@@ -73,6 +74,7 @@ class FakeNewApi:
         self.issued_jwt: Optional[str] = None
         self.jwt_expires_at = 0
         self.session_revoked = False
+        self.refresh_challenged = False
         self.valid_pat = "PAT-VALID"
         self.valid_session_cookie = "SESSION-VALID"
 
@@ -119,6 +121,8 @@ class FakeNewApi:
         if path == "/console":
             return self._html()
         if path == "/api/user/auth/refresh":
+            if self.refresh_challenged:
+                return self._html("<html>acw_sc__v2<script>var arg1='mock'</script></html>")
             return self._refresh(session, headers)
         if path == "/api/user/login":
             return self._login(session)
@@ -218,7 +222,9 @@ class FakeNewApi:
 
         if cookies.get("session") == self.valid_session_cookie:
             return self._ok_user()
-        return self._response(401, {"success": False, "message": "未登录或登录已过期"})
+        return self._response(401, {
+            "success": False, "message": "Unauthorized, not logged in and no access token provided",
+        })
 
     def _ok_user(self) -> requests.Response:
         return self._response(
@@ -562,6 +568,52 @@ def case_backup_roundtrip() -> None:
         check(f"{label} 脱敏导出不含 auth_data", "auth_data" in redacted, False)
 
 
+def case_enable_refresh_challenged() -> None:
+    print("\n[9] 重新启用账号：续期返回挑战页")
+    from fastapi import HTTPException, Request
+
+    from app.api.accounts import update_account
+    from app.models import User
+    from app.schemas.account import AccountUpdate
+
+    for has_password in (True, False):
+        server = FakeNewApi()
+        server.refresh_challenged = True
+        restore = install(server)
+        try:
+            with make_db(legacy_session_cookie_not_null=True) as db:
+                user = User(username="admin", password_hash="fake-hash")
+                db.add(user)
+                account = make_account(
+                    db,
+                    session_cookie="",
+                    auth_type="new_api_refresh",
+                    auth_data=json.dumps({"refresh_token": server.valid_refresh}),
+                    login_username="tester" if has_password else None,
+                    login_password="test-password" if has_password else None,
+                )
+                request = Request({"type": "http", "headers": []})
+                account_id = account.id
+                update_account(account_id, AccountUpdate(is_active=False), request, db, user)
+                check("禁用不访问平台", server.requests, [])
+
+                try:
+                    result = update_account(account_id, AccountUpdate(is_active=True), request, db, user)
+                except HTTPException as exc:
+                    if has_password:
+                        raise
+                    check("未保存密码时报告刷新失败原因", exc.detail, "刷新登录令牌失败：接口仍返回反爬挑战")
+                    check("验证失败后仍保持禁用", db.get(Account, account_id).is_active, False)
+                    check("无密码时不重登", any(r["path"] == "/api/user/login" for r in server.requests), False)
+                else:
+                    check("仅有可用登录密码时成功启用", result.data.is_active, has_password)
+                    check("续期失败后用密码登录一次", sum(r["path"] == "/api/user/login" for r in server.requests), 1)
+                    db.refresh(account)
+                    check("启用后新令牌已落库", load_auth_data(account).get("refresh_token"), server.valid_refresh)
+        finally:
+            restore()
+
+
 def main() -> int:
     print("=" * 68)
     print("new-api 双方案鉴权自检")
@@ -574,6 +626,7 @@ def main() -> int:
     case_user_id_autofill()
     case_api_payload_persists()
     case_backup_roundtrip()
+    case_enable_refresh_challenged()
 
     print("\n" + "=" * 68)
     if _failures:
