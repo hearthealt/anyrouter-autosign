@@ -14,7 +14,7 @@ from typing import Any, Dict, Mapping
 from urllib.parse import urlsplit, urlunsplit
 
 DEFAULT_BASE_URL = "https://anyrouter.top"
-DEFAULT_SIGN_API = "/api/user/sign_in"
+DEFAULT_SIGN_API = "/api/user/checkin"
 DEFAULT_CHECKIN_API = "/api/user/checkin"
 DEFAULT_USER_API = "/api/user/self"
 DEFAULT_CONSOLE_URL = "/console"

@@ -2,8 +2,11 @@
 数据库连接配置
 """
 import logging
+from pathlib import Path
+
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.util import asbool
 
 from .config import settings
 
@@ -12,7 +15,8 @@ logger = logging.getLogger(__name__)
 # 创建数据库引擎
 engine = create_engine(
     settings.database_url,
-    connect_args={"check_same_thread": False, "timeout": 30}  # SQLite 需要
+    connect_args={"check_same_thread": False, "timeout": 30},  # SQLite 需要
+    hide_parameters=True,  # 防止数据库异常和日志泄露密码或令牌
 )
 
 # 创建会话工厂
@@ -31,8 +35,23 @@ def get_db():
         db.close()
 
 
+def _ensure_sqlite_directory() -> None:
+    """SQLite 会创建数据库文件，但不会创建其父目录。"""
+    url = engine.url
+    database = url.database
+    if (
+        url.get_backend_name() == "sqlite"
+        and database
+        and database != ":memory:"
+        and not asbool(url.query.get("uri", False))
+    ):
+        Path(database).parent.mkdir(parents=True, exist_ok=True)
+
+
 def init_db():
     """初始化数据库"""
+    _ensure_sqlite_directory()
+
     # 导入所有模型以确保表被创建
     from app.models import User, Account, AccountGroup, SignLog, NotifyChannel, AccountNotify, Setting, ApiToken, ApiEndpoint, Platform
 

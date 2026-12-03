@@ -268,8 +268,8 @@ def persist_login_result(
         auth_data.pop("token", None)
         account.auth_type = SCHEME_REFRESH
         account.auth_data = dump_auth_data(auth_data)
-        # 新方案没有 session cookie，留着只会误导排查
-        account.session_cookie = None
+        # 新版没有 session cookie；旧 SQLite 表可能仍有 NOT NULL 约束。
+        account.session_cookie = ""
     else:
         new_session_cookie = normalize_optional_str(result.get("session_cookie"))
         if not new_session_cookie:

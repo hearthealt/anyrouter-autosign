@@ -6,6 +6,7 @@ from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text
 from sqlalchemy.orm import relationship
 
 from app.database import Base
+from app.utils.platform import DEFAULT_CHECKIN_API, DEFAULT_SIGN_API
 
 
 class Platform(Base):
@@ -21,8 +22,8 @@ class Platform(Base):
 
     # API 路径（各平台结构一致时使用默认值即可）
     sign_mode = Column(String(20), default="api")  # api, login
-    sign_api = Column(String(255), default="/api/user/sign_in")
-    checkin_api = Column(String(255), default="/api/user/checkin")
+    sign_api = Column(String(255), default=DEFAULT_SIGN_API)
+    checkin_api = Column(String(255), default=DEFAULT_CHECKIN_API)
     user_api = Column(String(255), default="/api/user/self")
     console_url = Column(String(255), default="/console")
     models_api = Column(String(255), default="/api/user/models")

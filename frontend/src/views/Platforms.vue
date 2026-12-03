@@ -122,7 +122,7 @@
                   </label>
                   <label class="field">
                   <span class="field-label">签到接口</span>
-                    <UiInput v-model:value="formData.sign_api" size="small" placeholder="/api/user/sign_in" />
+                    <UiInput v-model:value="formData.sign_api" size="small" :placeholder="DEFAULT_SIGN_API" />
                   </label>
                   <label class="field">
                   <span class="field-label">签到记录</span>
@@ -331,12 +331,14 @@ interface PlatformForm {
   http_timeout: number
 }
 
+const DEFAULT_SIGN_API = '/api/user/checkin'
+
 const createDefaultFormData = (): PlatformForm => ({
   name: '',
   base_url: '',
   adapter_type: 'new_api',
   sign_mode: 'api',
-  sign_api: '/api/user/sign_in',
+  sign_api: DEFAULT_SIGN_API,
   checkin_api: '/api/user/checkin',
   user_api: '/api/user/self',
   console_url: '/console',
@@ -602,7 +604,7 @@ const editPlatform = (platform: Platform) => {
     base_url: platform.base_url,
     adapter_type: platform.adapter_type || 'new_api',
     sign_mode: platform.sign_mode || 'api',
-    sign_api: platform.sign_api || '/api/user/sign_in',
+    sign_api: platform.sign_api || form.sign_api,
     checkin_api: platform.checkin_api || '/api/user/checkin',
     user_api: platform.user_api || '/api/user/self',
     console_url: platform.console_url || '/console',

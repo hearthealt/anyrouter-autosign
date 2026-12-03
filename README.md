@@ -71,7 +71,7 @@ AnyRouter Admin 是一个支持多平台的账号管理与自动签到面板。�
 
 ### 默认平台
 
-系统首次启动时会自动创建默认平台 `AnyRouter`。如果你要接入新的兼容平台，可在「平台管理」中新增平台并填写对应接口路径。
+系统首次启动时会自动创建默认平台 `AnyRouter`。内置 AnyRouter 和新建 New API 兼容平台默认通过 `POST /api/user/checkin` 签到。升级不会覆盖已保存的接口路径；如需切换，可在「平台管理」中编辑对应平台。
 
 ### 添加账号
 
@@ -154,8 +154,8 @@ pip install ddddocr
 | 字段 | 默认值 | 用途 |
 |------|--------|------|
 | `base_url` | 平台自定义 | 平台根地址 |
-| `sign_api` | `/api/user/sign_in` | 执行签到 |
-| `checkin_api` | `/api/user/checkin` | 查询月签到记录和奖励 |
+| `sign_api` | `/api/user/checkin` | 执行签到（POST） |
+| `checkin_api` | `/api/user/checkin` | 查询月签到记录和奖励（GET） |
 | `sign_mode` | `api` | `api` 表示调用签到接口，`login` 表示登录即签到 |
 | `user_api` | `/api/user/self` | 获取账号详情 |
 | `models_api` | `/api/user/models` | 获取模型列表 |

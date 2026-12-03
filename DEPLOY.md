@@ -40,9 +40,7 @@ source venv/bin/activate
 # 安装依赖
 pip install -r requirements.txt
 
-# 创建数据目录
-mkdir data
-
+# 启动时自动创建 SQLite 数据目录
 # 开发环境读取仓库根目录的 .env（首次先 cp .env.example .env）
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
@@ -408,12 +406,7 @@ SSE 说明：
 
 ### 1. 数据库文件位置
 
-默认在 `backend/data/anyrouter.db`，确保目录存在且有写入权限：
-
-```bash
-cd backend
-mkdir data
-```
+从 `backend/` 启动时，默认数据库文件是 `backend/data/anyrouter.db`。后端会自动创建普通 SQLite 文件的父目录。如果仍提示 `unable to open database file`，请检查工作目录、`DATABASE_URL` 和后端进程对数据目录的写入权限。
 
 ### 2. 签到失败
 

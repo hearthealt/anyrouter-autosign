@@ -4,6 +4,8 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from app.utils.platform import DEFAULT_CHECKIN_API, DEFAULT_SIGN_API
+
 
 class PlatformCreate(BaseModel):
     """创建平台请求。"""
@@ -12,8 +14,8 @@ class PlatformCreate(BaseModel):
     adapter_type: str = "new_api"
     adapter_config: Dict[str, Any] = Field(default_factory=dict)
     sign_mode: str = "api"
-    sign_api: str = "/api/user/sign_in"
-    checkin_api: str = "/api/user/checkin"
+    sign_api: str = DEFAULT_SIGN_API
+    checkin_api: str = DEFAULT_CHECKIN_API
     user_api: str = "/api/user/self"
     console_url: str = "/console"
     models_api: str = "/api/user/models"
@@ -61,8 +63,8 @@ class PlatformResponse(BaseModel):
     adapter_config: Dict[str, Any] = Field(default_factory=dict)
     capabilities: Dict[str, bool] = Field(default_factory=dict)
     sign_mode: str = "api"
-    sign_api: str = "/api/user/sign_in"
-    checkin_api: str = "/api/user/checkin"
+    sign_api: str = DEFAULT_SIGN_API
+    checkin_api: str = DEFAULT_CHECKIN_API
     user_api: str = "/api/user/self"
     console_url: str = "/console"
     models_api: str = "/api/user/models"

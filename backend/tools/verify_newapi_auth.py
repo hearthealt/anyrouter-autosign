@@ -7,7 +7,7 @@ new-api 双方案鉴权的离线自检脚本。
 1. 旧方案（``session`` cookie）：请求头 / cookie 必须与改造前一致
 2. PAT：只带 ``Authorization``，全程不产生刷新请求
 3. refresh 方案：access token 过期 → 自动刷新 → 轮换值落库 → 重试成功
-4. refresh 方案：会话被吊销 → 回落账号密码重登
+4. 旧 SQLite 表：新版签到成功 → 会话被吊销 → 账号密码重登落库并完成签到
 5. 登录方案探测：新版响应写 ``auth_type=new_api_refresh``，旧版仍写 ``session_cookie``
 6. 令牌方式无需填 User ID：从校验响应回填
 7. API 层：令牌 payload 真正落库，且存的是轮换后的新值
@@ -30,12 +30,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import requests
 from requests.cookies import cookiejar_from_dict
-from sqlalchemy import create_engine
+from sqlalchemy import MetaData, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app.models import Account, Platform
-from app.services import account_session
+from app.services import execute_sign_request
 from app.services.account_session import execute_with_session_refresh, load_auth_data
 
 BASE_URL = "https://fake-newapi.test"
@@ -124,6 +124,12 @@ class FakeNewApi:
             return self._login(session)
         if path == "/api/user/self":
             return self._self(headers, cookies)
+        if path == "/api/user/checkin":
+            auth = self._self(headers, cookies)
+            if auth.status_code != 200:
+                return auth
+            data = {"quota_awarded": 100} if method == "POST" else {}
+            return self._response(200, {"success": True, "data": data})
         return self._response(404, {"success": False, "message": f"unhandled {path}"})
 
     def _refresh(self, session: requests.Session, headers: Dict[str, str]) -> requests.Response:
@@ -247,9 +253,16 @@ def install(server: FakeNewApi) -> Callable[[], None]:
 # --------------------------------------------------------------------------- 夹具
 
 
-def make_db():
+def make_db(*, legacy_session_cookie_not_null: bool = False):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
+    metadata = Base.metadata
+    if legacy_session_cookie_not_null:
+        # 模拟从旧版本升级的 SQLite 库：表保留了原有的 NOT NULL 约束。
+        metadata = MetaData()
+        for table in Base.metadata.sorted_tables:
+            table.to_metadata(metadata)
+        metadata.tables["accounts"].c.session_cookie.nullable = False
+    metadata.create_all(bind=engine)
     return sessionmaker(bind=engine, autoflush=False)()
 
 
@@ -388,35 +401,42 @@ def case_refresh_self_heal() -> None:
 
 
 def case_refresh_revoked_falls_back_to_login() -> None:
-    print("\n[4] refresh 方案：会话被吊销 → 回落账号密码重登")
+    print("\n[4] 旧 SQLite 表：新版签到成功 → 会话被吊销 → 账号密码重登并完成签到")
     server = FakeNewApi()
     restore = install(server)
     try:
-        db = make_db()
-        account = make_account(
-            db,
-            auth_type="new_api_refresh",
-            auth_data=json.dumps(
-                {
-                    "refresh_token": server.valid_refresh,
-                    "access_token": "JWT-v1",
-                    "access_expires_at": int(time.time()) + 900,
-                }
-            ),
-            login_username="tester@example.com",
-            login_password="secret",
-        )
-        server.issued_jwt = "JWT-v1"
-        server.jwt_expires_at = int(time.time()) + 900
-        server.session_revoked = True
+        with make_db(legacy_session_cookie_not_null=True) as db:
+            account = make_account(
+                db,
+                session_cookie="",
+                auth_type="new_api_refresh",
+                auth_data=json.dumps(
+                    {
+                        "refresh_token": server.valid_refresh,
+                        "access_token": server._issue_jwt(),
+                        "access_expires_at": server.jwt_expires_at,
+                    }
+                ),
+                login_username="tester@example.com",
+                login_password="secret",
+            )
+            check("平台未配置时的签到接口", account.platform.sign_api, "/api/user/checkin")
 
-        success, result = fetch_self(db, account)
-        check("重登后成功", success, True)
-        check("拿到 quota", result.get("quota"), 500)
-        check_true("走过登录接口", [r for r in server.requests if r["path"] == "/api/user/login"])
-        stored = load_auth_data(account)
-        check("登录后 auth_type 仍为 refresh", account.auth_type, "new_api_refresh")
-        check("登录后的 refresh_token 与服务端一致", stored.get("refresh_token"), server.valid_refresh)
+            success, result = execute_sign_request(db, account)
+            check("会话有效时签到成功", success and result.get("success"), True)
+            check("会话有效时不重登", any(r["path"] == "/api/user/login" for r in server.requests), False)
+            server.session_revoked = True
+
+            success, result = execute_sign_request(db, account)
+            check("重登后签到成功", success and result.get("success"), True)
+            check("拿到签到额度", result.get("reward_quota"), 100)
+            check_true("走过登录接口", any(r["path"] == "/api/user/login" for r in server.requests))
+            db.refresh(account)
+            stored = load_auth_data(account)
+            check("登录后 session_cookie 为空字符串", account.session_cookie, "")
+            check("登录后 auth_type 仍为 refresh", account.auth_type, "new_api_refresh")
+            check("登录后的 refresh_token 与服务端一致", stored.get("refresh_token"), server.valid_refresh)
+            check("登录后的 access_token 与服务端一致", stored.get("access_token"), server.issued_jwt)
     finally:
         restore()
 
@@ -433,7 +453,7 @@ def case_login_scheme_detection() -> None:
             check(f"{scheme} 登录后请求成功", success, True)
             check(f"{scheme} auth_type", account.auth_type, expected_type)
             if expected_type:
-                check(f"{scheme} 不留 session_cookie", account.session_cookie, None)
+                check(f"{scheme} 不留 session_cookie", account.session_cookie, "")
                 check_true(f"{scheme} refresh_token 已落库", load_auth_data(account).get("refresh_token"))
             else:
                 check(f"{scheme} session_cookie 已落库", account.session_cookie, server.valid_session_cookie)
