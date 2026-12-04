@@ -1,117 +1,24 @@
 <template>
   <router-view v-if="isLoginPage" />
-
   <div v-else class="shell">
-    <SignalField class="shell__field" :density="34" :intensity="0.62" />
-    <div class="shell__aura shell__aura--one" aria-hidden="true" />
-    <div class="shell__aura shell__aura--two" aria-hidden="true" />
-    <div class="shell__scrim" :class="{ 'is-open': mobileMenuOpen }" @click="mobileMenuOpen = false" />
-
-    <aside
-      ref="sidebarEl"
-      class="rail material-noise"
-      :class="{ 'is-collapsed': collapsed, 'is-mobile-open': mobileMenuOpen }"
-    >
-      <div class="rail__brand">
-        <button type="button" class="rail__mark" aria-label="返回总览" @click="router.push('/')">
-          <Zap :size="18" :stroke-width="2.2" />
-        </button>
-        <div class="rail__id">
-          <span class="rail__eyebrow">AUTOMATION / 01</span>
-          <span class="rail__name">AnyRouter</span>
-          <button
-            type="button"
-            class="rail__version"
-            :class="{ 'has-update': versionStore.hasNewVersion }"
-            :title="versionStore.hasNewVersion ? `有新版本 ${versionStore.latestTag}，点击查看` : '查看版本信息'"
-            @click="showVersionModal = true"
-          >
-            <span class="mono">{{ versionStore.currentTag || (versionStore.loading ? 'LOADING' : 'VERSION N/A') }}</span>
-            <span v-if="versionStore.hasNewVersion" class="rail__dot" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div class="rail__section-label">
-        <span>Navigation</span>
-        <span class="mono">06</span>
-      </div>
-
-      <nav class="rail__nav" aria-label="主导航">
-        <span ref="indicatorEl" class="rail__indicator" aria-hidden="true" />
-        <button
-          v-for="(item, index) in menuItems"
-          :key="item.path"
-          :ref="el => setNavRef(item.path, el as HTMLElement | null)"
-          type="button"
-          class="rail__item"
-          :class="{ 'is-active': isActive(item.path) }"
-          :aria-current="isActive(item.path) ? 'page' : undefined"
-          :title="collapsed ? item.label : undefined"
-          @click="navigateTo(item.path)"
-        >
-          <span class="rail__number mono">{{ String(index + 1).padStart(2, '0') }}</span>
-          <component :is="item.icon" :size="17" :stroke-width="1.8" class="rail__icon" />
-          <span class="rail__label">{{ item.label }}</span>
-          <ChevronRight :size="13" class="rail__arrow" />
-        </button>
-      </nav>
-
-      <div class="rail__foot">
-        <div class="rail__system">
-          <span class="rail__system-orbit" aria-hidden="true"><span /></span>
-          <span class="rail__system-copy">
-            <strong>System online</strong>
-            <small class="mono">REALTIME LINK</small>
-          </span>
-        </div>
-        <div class="rail__foot-actions">
-          <button
-            type="button"
-            class="rail__utility"
-            :aria-label="currentTheme === 'dark' ? '切换到浅色模式' : '切换到深色模式'"
-            :title="currentTheme === 'dark' ? '切换到浅色模式' : '切换到深色模式'"
-            @click="toggleTheme"
-          >
-            <component :is="currentTheme === 'dark' ? Sun : Moon" :size="16" />
-            <span>{{ currentTheme === 'dark' ? 'Light' : 'Dark' }}</span>
-          </button>
-          <button
-            type="button"
-            class="rail__utility rail__collapse"
-            :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'"
-            :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
-            :aria-expanded="!collapsed"
-            @click="collapsed = !collapsed"
-          >
-            <component :is="collapsed ? PanelLeftOpen : PanelLeftClose" :size="16" />
-            <span>Collapse</span>
-          </button>
-        </div>
-      </div>
-    </aside>
-
-    <div class="frame" :class="{ 'is-wide': collapsed }">
-      <header class="bar">
-        <UiButton class="bar__burger" quaternary size="small" aria-label="打开导航菜单" @click="mobileMenuOpen = true">
-          <template #icon><Menu :size="18" /></template>
-        </UiButton>
-
-        <div class="bar__title">
-          <span class="bar__index mono">AR / CONTROL PLANE</span>
-          <div class="bar__title-line">
-            <h1 class="bar__heading">{{ pageTitle }}</h1>
-            <span v-if="breadcrumbTail" class="bar__crumb">
-              <ChevronRight :size="11" />
-              {{ breadcrumbTail }}
-            </span>
-          </div>
-        </div>
-
-        <div class="bar__search">
+    <a class="skip-link" href="#main-content">跳到内容</a>
+    <header class="site-header">
+      <div class="site-header__inner" :class="{ 'is-searching': mobileSearchOpen }">
+        <RouterLink to="/" class="site-brand" aria-label="AnyRouter，返回总览">
+          <img src="/favicon.svg" class="brand-mark" width="34" height="34" alt="" />
+          <span class="site-brand__name">AnyRouter</span>
+        </RouterLink>
+        <nav class="site-nav" aria-label="主导航">
+          <RouterLink v-for="item in menuItems" :key="item.path" :to="item.path" class="site-nav__link"
+            :class="{ 'is-active': isActive(item.path) }" :aria-current="isActive(item.path) ? 'page' : undefined" :aria-label="item.label">
+            <span class="site-nav__label">{{ item.label }}</span>
+            <span class="site-nav__short" aria-hidden="true">{{ item.short }}</span>
+          </RouterLink>
+        </nav>
+        <form id="site-search" class="bar__search" role="search" @submit.prevent="handleGlobalSearch">
           <UiPopover
             trigger="manual"
-            placement="bottom"
+            placement="bottom-end"
             :show="searchResults.length > 0"
             :width="420"
             bare
@@ -119,18 +26,23 @@
           >
             <template #trigger>
               <UiInput
+                ref="searchInput"
                 v-model:value="searchKeyword"
                 class="bar__field"
-                placeholder="搜索账号、日志或动作"
+                placeholder="搜索账号、日志"
+                aria-label="搜索账号或签到记录"
                 size="small"
                 clearable
-                @keyup.enter="handleGlobalSearch"
+                enterkeyhint="search"
               >
                 <template #prefix>
                   <UiSpinner v-if="searchLoading" :size="12" />
                   <Search v-else :size="14" />
                 </template>
                 <template #suffix>
+                  <UiButton v-if="phoneHeader" quaternary size="tiny" native-type="submit" :disabled="searchLoading" aria-label="提交搜索">
+                    <template #icon><Search :size="16" /></template>
+                  </UiButton>
                   <button
                     type="button"
                     class="bar__kbd"
@@ -161,67 +73,49 @@
               </button>
             </div>
           </UiPopover>
-        </div>
+        </form>
 
         <div class="bar__tools">
-          <div class="bar__live"><span />LIVE</div>
-          <UiTooltip :content="versionStore.hasNewVersion ? `发现新版本 ${versionStore.latestTag}` : '查看版本和更新'">
-            <UiBadge :dot="versionStore.hasNewVersion" type="primary">
-              <UiButton quaternary size="small" circle aria-label="查看版本和更新" @click="showVersionModal = true">
-                <template #icon><CloudDownload :size="15" /></template>
+          <div class="bar__actions" role="group" aria-label="站点工具">
+            <UiButton quaternary size="small" class="bar__tool bar__mobile-search" :aria-label="mobileSearchOpen ? '关闭搜索' : '搜索账号或签到记录'"
+              :aria-expanded="mobileSearchOpen" aria-controls="site-search" @click="toggleMobileSearch">
+              <template #icon><component :is="mobileSearchOpen ? X : Search" :size="17" /></template>
+            </UiButton>
+            <UiButton quaternary size="small" class="bar__tool" aria-label="快捷键" title="快捷键" @click="showShortcutsHelp = true">
+              <template #icon><Keyboard :size="16" /></template>
+            </UiButton>
+            <UiButton quaternary size="small" class="bar__tool" :class="{ 'bar__tool--upgrade': versionStore.hasNewVersion }"
+              :aria-label="updateLabel" :title="updateLabel" @click="openVersionDialog">
+              <template #icon><CloudDownload :size="17" :stroke-width="1.9" /></template>
+            </UiButton>
+            <UiButton quaternary size="small" class="bar__tool" :aria-label="themeActionLabel" :title="themeActionLabel" @click="toggleTheme">
+              <template #icon><component :is="currentTheme === 'dark' ? Sun : Moon" :size="16" /></template>
+            </UiButton>
+          </div>
+          <div class="bar__identity">
+            <NotificationCenter />
+            <UiDropdown :options="userMenuOptions" @select="handleUserMenuSelect" v-slot="{ expanded }">
+              <UiButton quaternary size="small" class="bar__user" :aria-label="`${username} 的用户菜单`" :title="username"
+                aria-haspopup="menu" :aria-expanded="expanded">
+                <template #icon>
+                  <svg class="bar__avatar" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+                    <rect x="1" y="1" width="30" height="30" rx="10" class="avatar-bg" />
+                    <path d="M6 25v-2a6 6 0 0 1 6-6h8a6 6 0 0 1 6 6v2Z" class="avatar-body" />
+                    <path d="m9 25 6-6 7 6Z" class="avatar-accent" />
+                    <circle cx="16" cy="11" r="5" class="avatar-head" />
+                  </svg>
+                </template>
+                <span class="bar__username">{{ username }}</span>
+                <ChevronDown :size="12" class="bar__chevron" aria-hidden="true" />
               </UiButton>
-            </UiBadge>
-          </UiTooltip>
-
-          <UiTooltip content="快捷键帮助 (Shift+?)">
-            <UiButton quaternary size="small" circle aria-label="键盘快捷键帮助" @click="showShortcutsHelp = true">
-              <template #icon><CircleHelp :size="15" /></template>
-            </UiButton>
-          </UiTooltip>
-
-          <NotificationCenter />
-
-          <UiButton
-            quaternary
-            size="small"
-            circle
-            aria-label="刷新数据"
-            :loading="refreshBus.refreshing.value"
-            @click="refreshData"
-          >
-            <template #icon><RefreshCw :size="15" /></template>
-          </UiButton>
-
-          <UiDropdown :options="userMenuOptions" @select="handleUserMenuSelect">
-            <UiButton quaternary size="small" class="bar__user">
-              <template #icon>
-                <span class="bar__avatar">{{ (currentUser?.username || 'A')[0].toUpperCase() }}</span>
-              </template>
-              <span class="bar__username">{{ currentUser?.username || 'admin' }}</span>
-            </UiButton>
-          </UiDropdown>
+            </UiDropdown>
+          </div>
         </div>
-      </header>
-
-      <main ref="contentEl" class="stage">
-        <router-view />
-      </main>
-    </div>
-
-    <nav class="tabs" aria-label="底部导航">
-      <button
-        v-for="item in menuItems"
-        :key="item.path"
-        type="button"
-        class="tabs__item"
-        :class="{ 'is-active': isActive(item.path) }"
-        :aria-current="isActive(item.path) ? 'page' : undefined"
-        @click="navigateTo(item.path)"
-      >
-        <component :is="item.icon" :size="18" aria-hidden="true" />
-        <span>{{ item.label }}</span>
-      </button>
-    </nav>
+      </div>
+    </header>
+    <main id="main-content" class="stage" tabindex="-1">
+      <router-view />
+    </main>
   </div>
 
   <PasswordModal v-model:show="showPasswordModal" @changed="handlePasswordChanged" />
@@ -230,23 +124,23 @@
   <CommandPalette v-model:show="showCommandPalette" @request-refresh="refreshBus.trigger()" />
 </template>
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, provide, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { BarChart3, ChevronRight, CircleHelp, CloudDownload, History, KeyRound, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Server, Settings, Sun, Users, Zap } from 'lucide-vue-next'
-import { UiBadge, UiButton, UiDropdown, UiInput, UiPopover, UiSpinner, UiTooltip } from './ui'
-import { spring, SPRING, springIn, type SpringHandle } from './design/motion'
+import { ChevronDown, CloudDownload, Keyboard, KeyRound, LogOut, Moon, Search, Sun, X } from 'lucide-vue-next'
+import { UiButton, UiDropdown, UiInput, UiPopover, UiSpinner } from './ui'
 import { authApi, accountApi, signApi } from './api'
 import type { Account, SignLog } from './types'
 import { removeToken, isLoggedIn } from './utils/auth'
 import { getActiveTheme, setThemeMode, type ThemeMode } from './utils'
 import { provideViewRefresh, useShortcuts } from './composables'
 import { useVersionStore } from './stores'
+import { openVersionDialogKey } from './composables/versionDialog'
+import { useAutoVersionCheck } from './composables/useAutoVersionCheck'
 import PasswordModal from './components/layout/PasswordModal.vue'
 import ShortcutsHelpModal from './components/layout/ShortcutsHelpModal.vue'
 import CommandPalette from './components/layout/CommandPalette.vue'
 import NotificationCenter from './components/layout/NotificationCenter.vue'
 import VersionUpdateModal from './components/layout/VersionUpdateModal.vue'
-import SignalField from './components/layout/SignalField.vue'
 
 interface GlobalSearchResult {
   type: 'account' | 'log'
@@ -258,10 +152,11 @@ interface GlobalSearchResult {
 const route = useRoute()
 const router = useRouter()
 const versionStore = useVersionStore()
-const collapsed = ref(false)
-const mobileMenuOpen = ref(false)
-const currentUser = ref<any>(null)
+const currentUser = ref<{ username: string } | null>(null)
+const username = computed(() => currentUser.value?.username || 'admin')
 const currentTheme = ref<'light' | 'dark'>(getActiveTheme())
+const themeActionLabel = computed(() => currentTheme.value === 'dark' ? '切换浅色模式' : '切换深色模式')
+const updateLabel = computed(() => versionStore.hasNewVersion ? `发现新版本 ${versionStore.latestTag}，查看升级` : '版本与更新')
 
 const refreshBus = provideViewRefresh()
 
@@ -270,9 +165,11 @@ const showCommandPalette = ref(false)
 const showVersionModal = ref(false)
 const showPasswordModal = ref(false)
 
-const sidebarEl = ref<HTMLElement | null>(null)
-const indicatorEl = ref<HTMLElement | null>(null)
-const contentEl = ref<HTMLElement | null>(null)
+function openVersionDialog() {
+  showVersionModal.value = true
+}
+provide(openVersionDialogKey, openVersionDialog)
+
 
 const buildLocalDateParam = (value: string) => {
   const date = new Date(value)
@@ -286,7 +183,7 @@ const buildLogRouteQuery = (log: SignLog) => {
   const signDate = buildLocalDateParam(log.sign_time)
   return {
     account_id: String(log.account_id),
-    success: String(log.success),
+    status: log.status || (log.success ? 'success' : 'failed'),
     start_date: signDate,
     end_date: signDate
   }
@@ -304,11 +201,6 @@ useShortcuts([
     description: '显示快捷键帮助',
     handler: () => { showShortcutsHelp.value = true }
   },
-  {
-    key: 'r',
-    description: '刷新当前视图',
-    handler: () => { refreshBus.trigger() }
-  },
   { keys: 'g d', description: '跳转 总览面板', handler: () => { void router.push('/') } },
   { keys: 'g a', description: '跳转 账号管理', handler: () => { void router.push('/accounts') } },
   { keys: 'g l', description: '跳转 签到记录', handler: () => { void router.push('/logs') } },
@@ -320,61 +212,64 @@ useShortcuts([
 const searchKeyword = ref('')
 const searchLoading = ref(false)
 const searchResults = ref<GlobalSearchResult[]>([])
+const searchInput = ref<InstanceType<typeof UiInput> | null>(null)
+const phoneQuery = window.matchMedia('(max-width: 640px)')
+const phoneHeader = ref(phoneQuery.matches)
+const mobileSearchOpen = ref(false)
+let searchRequest = 0
+
+function resetSearchResults() {
+  searchRequest++
+  searchLoading.value = false
+  searchResults.value = []
+}
+
+function closeMobileSearch() {
+  mobileSearchOpen.value = false
+  resetSearchResults()
+}
+
+async function toggleMobileSearch() {
+  if (mobileSearchOpen.value) {
+    closeMobileSearch()
+    return
+  }
+  mobileSearchOpen.value = true
+  await nextTick()
+  searchInput.value?.focus()
+}
+
+watch(searchKeyword, resetSearchResults, { flush: 'sync' })
+watch(() => route.fullPath, closeMobileSearch)
 
 const handlePasswordChanged = () => {
   removeToken()
+  currentUser.value = null
   router.push('/login')
 }
 
 const isLoginPage = computed(() => route.path === '/login')
+useAutoVersionCheck(computed(() => !isLoginPage.value && isLoggedIn()))
 const modKeyLabel = computed(() => /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl')
 
 const menuItems = [
-  { path: '/', label: '总览面板', icon: LayoutDashboard },
-  { path: '/accounts', label: '账号管理', icon: Users },
-  { path: '/logs', label: '签到记录', icon: History },
-  { path: '/statistics', label: '数据统计', icon: BarChart3 },
-  { path: '/platforms', label: '平台管理', icon: Server },
-  { path: '/settings', label: '系统设置', icon: Settings },
+  { path: '/', label: '总览', short: '总览' },
+  { path: '/accounts', label: '账号管理', short: '账号' },
+  { path: '/logs', label: '签到记录', short: '签到' },
+  { path: '/statistics', label: '数据统计', short: '统计' },
+  { path: '/platforms', label: '平台管理', short: '平台' },
+  { path: '/settings', label: '系统设置', short: '设置' },
 ]
 
 const userMenuOptions = [
   { label: '修改密码', key: 'change-password', icon: KeyRound },
-  { type: 'divider' as const },
   { label: '退出登录', key: 'logout', icon: LogOut, tone: 'error' as const },
 ]
-
-const pageTitle = computed(() => {
-  const titles: Record<string, string> = {
-    '/': '总览面板',
-    '/accounts': '账号管理',
-    '/logs': '签到记录',
-    '/statistics': '数据统计',
-    '/platforms': '平台管理',
-    '/settings': '系统设置'
-  }
-  if (route.path.startsWith('/account/')) return '账号管理'
-  return titles[route.path] || ''
-})
-
-const breadcrumbTail = computed(() => {
-  if (route.path.startsWith('/account/')) return '详情'
-  return ''
-})
 
 const isActive = (path: string) => {
   if (path === '/') return route.path === '/'
   if (path === '/accounts') return route.path === '/accounts' || route.path.startsWith('/account/')
   return route.path.startsWith(path)
-}
-
-const navigateTo = (path: string) => {
-  router.push(path)
-  mobileMenuOpen.value = false
-}
-
-const refreshData = () => {
-  refreshBus.trigger()
 }
 
 const toggleTheme = () => {
@@ -383,48 +278,14 @@ const toggleTheme = () => {
   currentTheme.value = newTheme
 }
 
-/* ───────────────────────────── 导航活动指示条
- *
- * 一条 signal 色竖条在导航项之间滑动。位置用弹簧求解，
- * 所以连续切换路由时它会带着速度继续走，不会每次从零加速。
- */
-const navRefs = new Map<string, HTMLElement>()
-let indicatorSpring: SpringHandle | null = null
-
-function setNavRef(path: string, el: HTMLElement | null) {
-  if (el) navRefs.set(path, el)
-  else navRefs.delete(path)
-}
-
-function moveIndicator(animate = true) {
-  const active = menuItems.find(item => isActive(item.path))
-  const el = active ? navRefs.get(active.path) : null
-  const nav = el?.parentElement
-  if (!el || !nav || !indicatorEl.value) return
-
-  const top = el.offsetTop
-  const height = el.offsetHeight
-  indicatorEl.value.style.height = `${height}px`
-  indicatorEl.value.style.opacity = '1'
-
-  if (!indicatorSpring) {
-    indicatorSpring = spring(top, value => {
-      if (indicatorEl.value) indicatorEl.value.style.transform = `translate3d(0, ${value.toFixed(2)}px, 0)`
-    }, SPRING.crisp)
-  }
-
-  animate ? indicatorSpring.set(top) : indicatorSpring.jump(top)
-}
-
 /* ───────────────────────────── 全局搜索 */
 
 const handleGlobalSearch = async () => {
   const keyword = searchKeyword.value.trim()
-  if (!keyword) {
-    searchResults.value = []
-    return
-  }
+  if (!keyword || searchLoading.value) return
 
+  const request = ++searchRequest
+  const results: GlobalSearchResult[] = []
   searchLoading.value = true
   searchResults.value = []
 
@@ -432,18 +293,19 @@ const handleGlobalSearch = async () => {
     const keyword_lower = keyword.toLowerCase()
 
     try {
-      const accountRes: any = await accountApi.getList()
-      if (accountRes.data) {
-        const accounts = Array.isArray(accountRes.data) ? accountRes.data : []
-        accounts.forEach((account: any) => {
+      const accountRes = await accountApi.getList()
+      if (Array.isArray(accountRes.data)) {
+        accountRes.data.forEach((account: Account) => {
+          const userId = account.external_user_id || String(account.anyrouter_user_id ?? account.id)
           if (
             account.username?.toLowerCase().includes(keyword_lower) ||
-            account.user_id?.toString().includes(keyword)
+            account.display_name?.toLowerCase().includes(keyword_lower) ||
+            userId.includes(keyword)
           ) {
-            searchResults.value.push({
+            results.push({
               type: 'account',
-              title: account.username || `账号 ${account.user_id}`,
-              description: `用户ID: ${account.user_id}`,
+              title: account.display_name || account.username || `账号 ${userId}`,
+              description: `用户 ID：${userId}`,
               data: account
             })
           }
@@ -453,8 +315,9 @@ const handleGlobalSearch = async () => {
       console.error('Search accounts failed:', e)
     }
 
+    if (request !== searchRequest) return
     try {
-      const logsRes: any = await signApi.getAllLogs({ size: 50 })
+      const logsRes = await signApi.getAllLogs({ size: 50 })
       if (logsRes.data?.items) {
         logsRes.data.items.forEach((log: SignLog) => {
           if (
@@ -462,7 +325,7 @@ const handleGlobalSearch = async () => {
             log.account_id?.toString().includes(keyword) ||
             log.message?.toLowerCase().includes(keyword_lower)
           ) {
-            searchResults.value.push({
+            results.push({
               type: 'log',
               title: `${log.account?.username || '未知账号'} - ${log.success ? '成功' : '失败'}`,
               description: `时间: ${new Date(log.sign_time).toLocaleString()}`,
@@ -475,19 +338,21 @@ const handleGlobalSearch = async () => {
       console.error('Search logs failed:', e)
     }
 
-    if (searchResults.value.length === 0) {
+    if (request !== searchRequest) return
+    searchResults.value = results
+    if (results.length === 0) {
       window.$notify('未找到相关内容', 'info')
     }
   } catch (e) {
-    window.$notify('搜索失败', 'error')
+    if (request === searchRequest) window.$notify('搜索失败', 'error')
   } finally {
-    searchLoading.value = false
+    if (request === searchRequest) searchLoading.value = false
   }
 }
 
 const handleSearchResultClick = (result: GlobalSearchResult) => {
   searchKeyword.value = ''
-  searchResults.value = []
+  closeMobileSearch()
 
   if (result.type === 'account') {
     router.push(`/account/${(result.data as Account).id}`)
@@ -502,6 +367,7 @@ const handleSearchResultClick = (result: GlobalSearchResult) => {
 const handleUserMenuSelect = (key: string | number) => {
   if (key === 'logout') {
     removeToken()
+    currentUser.value = null
     window.$notify('已退出登录', 'success')
     router.push('/login')
   } else if (key === 'change-password') {
@@ -521,43 +387,20 @@ const loadCurrentUser = async () => {
   }
 }
 
-// 侧边栏和顶部工具栏展示版本入口及新版本红点。检查失败不主动打扰用户，
-// 用户可从任意页面打开版本弹窗查看原因、重新检查或执行更新。
-const loadVersion = async () => {
-  if (!isLoggedIn()) return
-
-  if (!versionStore.info) {
-    try {
-      await versionStore.loadVersion()
-    } catch {
-      return
-    }
-  }
-
-  if (!versionStore.checked) {
-    await versionStore.checkLatest()
-  }
-}
-
 watch(
   () => route.path,
-  async (path) => {
+  (path) => {
     if (path === '/login' || !isLoggedIn()) return
     if (!currentUser.value) void loadCurrentUser()
-    void loadVersion()
-
-    await nextTick()
-    moveIndicator(true)
-    // 路由切换时内容区弹簧入场，给页面切换一个物理落点
-    if (contentEl.value) springIn(contentEl.value, { y: 10, opacity: 0, config: SPRING.crisp })
   },
   { immediate: true }
 )
 
-// 侧栏折叠会改变导航项高度，指示条要跟着重新量
-watch(collapsed, () => nextTick(() => moveIndicator(false)))
-
 let mediaQuery: MediaQueryList | null = null
+function onHeaderWidthChange(event: MediaQueryListEvent) {
+  phoneHeader.value = event.matches
+  closeMobileSearch()
+}
 
 function onSystemThemeChange(e: MediaQueryListEvent) {
   const stored = localStorage.getItem('anyrouter-theme')
@@ -566,490 +409,115 @@ function onSystemThemeChange(e: MediaQueryListEvent) {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
   mediaQuery.addEventListener('change', onSystemThemeChange)
-  await nextTick()
-  moveIndicator(false)
+  phoneQuery.addEventListener('change', onHeaderWidthChange)
 })
 
 onBeforeUnmount(() => {
   mediaQuery?.removeEventListener('change', onSystemThemeChange)
-  indicatorSpring?.stop()
+  phoneQuery.removeEventListener('change', onHeaderWidthChange)
 })
 </script>
 
 <style scoped>
-.shell {
-  position: relative;
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  min-height: 100vh;
-  overflow: clip;
-  background:
-    linear-gradient(135deg, color-mix(in srgb, var(--surface-page) 94%, var(--signal) 6%), var(--surface-page) 38%),
-    var(--surface-page);
-}
-
-.shell::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  opacity: 0.55;
-  background-image:
-    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-  background-size: 72px 72px;
-  mask-image: linear-gradient(to bottom right, #000 0%, transparent 72%);
-}
-
-.shell__field {
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  opacity: 0.72;
-}
-
-.shell__aura {
-  position: fixed;
-  z-index: 0;
-  width: 34vw;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  pointer-events: none;
-  filter: blur(90px);
-  opacity: 0.08;
-}
-
-.shell__aura--one { top: -18vw; right: -8vw; background: var(--signal); }
-.shell__aura--two { bottom: -24vw; left: 18vw; background: var(--info); }
-
-.shell__scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 190;
-  background: color-mix(in srgb, var(--surface-inverse) 42%, transparent);
-  backdrop-filter: blur(7px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.24s ease;
-}
-
-.shell__scrim.is-open { opacity: 1; pointer-events: auto; }
-
-.rail {
-  position: fixed;
-  top: 16px;
-  bottom: 16px;
-  left: 16px;
-  z-index: var(--z-nav);
-  display: flex;
-  flex-direction: column;
-  width: var(--shell-sidebar);
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
-  border-radius: 22px;
-  background: color-mix(in srgb, var(--surface-sunken) 90%, transparent);
-  box-shadow: var(--lift-3);
-  backdrop-filter: blur(24px) saturate(1.25);
-  transition: width 0.28s cubic-bezier(0.2, 0.9, 0.3, 1), transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
-}
-
-.rail > * { position: relative; z-index: 2; }
-.rail.is-collapsed { width: var(--shell-sidebar-collapsed); }
-
-.rail__brand {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  min-height: 88px;
-  padding: var(--s4);
-  overflow: hidden;
-  border-bottom: 1px solid var(--line-faint);
-}
-
-.rail__mark {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 42px;
-  height: 42px;
-  border: 0;
-  border-radius: 13px;
-  color: var(--signal-ink);
-  background: var(--signal);
-  box-shadow: 0 12px 30px -16px var(--signal-glow);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.rail__mark::after {
-  content: "";
-  position: absolute;
-  inset: -5px;
-  border: 1px solid var(--signal-glow);
-  border-radius: 17px;
-  opacity: 0;
-  transform: scale(0.85);
-  transition: opacity 0.2s ease, transform 0.2s ease;
-}
-
-.rail__mark:hover { transform: rotate(-5deg) scale(1.04); box-shadow: 0 0 32px -8px var(--signal-glow); }
-.rail__mark:hover::after { opacity: 1; transform: scale(1); }
-
-.rail__id {
+.shell { --site-header-height: 65px; min-height: 100dvh; min-width: 0; }
+.skip-link { position: fixed; z-index: var(--z-toast); top: 8px; left: 8px; padding: 6px 10px; background: var(--surface-raised); transform: translateY(-180%); }
+.skip-link:focus { transform: none; }
+.site-header { position: sticky; inset-block-start: 0; z-index: var(--z-sticky); background: var(--surface-raised); border-bottom: 1px solid var(--line); }
+.site-header__inner, .stage { width: 100%; min-width: 0; margin-inline: auto; }
+.site-header__inner {
   display: grid;
-  gap: 1px;
-  min-width: 0;
-  opacity: 1;
-  transition: opacity 0.16s ease, transform 0.24s ease;
-}
-
-.rail__eyebrow,
-.rail__version {
-  color: var(--ink-faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.rail__name {
-  color: var(--ink-max);
-  font-size: var(--fn-lg);
-  font-weight: var(--weight-bold);
-  letter-spacing: var(--track-tight);
-  white-space: nowrap;
-}
-
-.rail__version {
-  display: inline-flex;
+  grid-template: 'brand nav search tools' minmax(64px, auto) / auto max-content minmax(0, 1fr) auto;
   align-items: center;
-  gap: 5px;
-  width: max-content;
-  padding: 0;
-  border: 0;
-  background: transparent;
+  column-gap: clamp(12px, 1.55vw, 24px);
+  max-width: 1736px;
+  padding-inline: clamp(16px, 2.4vw, 38px);
 }
-
-.rail__version:hover,
-.rail__version.has-update { color: var(--signal-deep); }
-
-.rail__dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--signal-deep);
-  box-shadow: 0 0 9px var(--signal-glow);
-}
-
-.rail__section-label {
-  display: flex;
-  justify-content: space-between;
-  padding: 18px 18px 8px;
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: var(--weight-semibold);
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  transition: opacity 0.16s ease;
-}
-
-.rail__nav {
-  position: relative;
-  display: grid;
-  gap: 5px;
-  padding: 0 9px;
-}
-
-.rail__indicator {
-  position: absolute;
-  top: 0;
-  left: 4px;
-  width: 3px;
-  border-radius: var(--r-full);
-  background: var(--signal);
-  box-shadow: 0 0 18px var(--signal-glow);
-  opacity: 0;
-  pointer-events: none;
-}
-
-.rail__item {
-  position: relative;
-  display: grid;
-  grid-template-columns: 24px 20px minmax(0, 1fr) 14px;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 48px;
-  padding: 0 11px;
-  overflow: hidden;
-  border: 1px solid transparent;
-  border-radius: 13px;
-  color: var(--ink-muted);
-  background: transparent;
-  font-size: var(--fn-sm);
-  font-weight: var(--weight-medium);
-  text-align: left;
-  white-space: nowrap;
-  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
-}
-
-.rail__item::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  background: linear-gradient(95deg, var(--signal-wash), transparent 78%);
-  transition: opacity 0.18s ease;
-}
-
-.rail__item:hover { color: var(--ink-max); transform: translateX(2px); }
-.rail__item:hover::before { opacity: 0.7; }
-
-.rail__item.is-active {
-  color: var(--ink-max);
-  border-color: color-mix(in srgb, var(--signal-deep) 22%, var(--line-faint));
-  background: color-mix(in srgb, var(--surface-raised) 76%, transparent);
-}
-
-.rail__item.is-active::before { opacity: 1; }
-.rail__item > * { position: relative; z-index: 1; }
-
-.rail__number {
-  color: var(--ink-ghost);
-  font-size: 8px;
-  letter-spacing: 0.06em;
-}
-
-.rail__icon { flex-shrink: 0; }
-.rail__item.is-active .rail__icon { color: var(--signal-deep); }
-
-.rail__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  opacity: 1;
-  transition: opacity 0.15s ease;
-}
-
-.rail__arrow { justify-self: end; color: var(--ink-ghost); opacity: 0; transform: translateX(-4px); transition: all 0.18s ease; }
-.rail__item:hover .rail__arrow,
-.rail__item.is-active .rail__arrow { opacity: 1; transform: translateX(0); }
-
-.rail__foot {
-  display: grid;
-  gap: 12px;
-  margin-top: auto;
-  padding: 14px 10px 10px;
-  border-top: 1px solid var(--line-faint);
-}
-
-.rail__system {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
-  min-width: 0;
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--surface-raised) 70%, transparent);
-}
-
-.rail__system-orbit {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex: 0 0 28px;
-  width: 28px;
-  height: 28px;
-  border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--line));
-  border-radius: 50%;
-}
-
-.rail__system-orbit::before {
-  content: "";
-  position: absolute;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--ok);
-  animation: system-orbit 4s linear infinite;
-  transform-origin: 0 0;
-}
-
-.rail__system-orbit span { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 12px color-mix(in srgb, var(--ok) 70%, transparent); }
-
-@keyframes system-orbit {
-  from { transform: rotate(0deg) translateX(12px); }
-  to { transform: rotate(360deg) translateX(12px); }
-}
-
-.rail__system-copy { display: grid; min-width: 0; white-space: nowrap; }
-.rail__system-copy strong { color: var(--ink-strong); font-size: var(--fn-xs); font-weight: var(--weight-semibold); }
-.rail__system-copy small { color: var(--ink-faint); font-size: 7px; letter-spacing: 0.08em; }
-
-.rail__foot-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-.rail__utility {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-width: 0;
-  height: 34px;
-  padding: 0 8px;
-  overflow: hidden;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--ink-muted);
-  font-size: var(--fn-xs);
-  white-space: nowrap;
-}
-.rail__utility:hover { border-color: var(--line-faint); background: var(--surface-hover); color: var(--ink-max); }
-
-.rail.is-collapsed .rail__section-label,
-.rail.is-collapsed .rail__label,
-.rail.is-collapsed .rail__arrow,
-.rail.is-collapsed .rail__utility span { opacity: 0; pointer-events: none; }
-/* 折叠宽只有 60px，这两块必须撤出布局流：仅设 opacity 会继续占 flex 空间，
-   把 logo 和状态环挤离中线（logo 42px 甚至会被 overflow 裁掉右缘） */
-.rail.is-collapsed .rail__id,
-.rail.is-collapsed .rail__system-copy { display: none; }
-.rail.is-collapsed .rail__brand { justify-content: center; gap: 0; padding-inline: 0; }
-.rail.is-collapsed .rail__nav { padding-inline: 9px; }
-.rail.is-collapsed .rail__item { grid-template-columns: 0 20px 0 0; gap: 0; justify-content: center; padding: 0; }
-.rail.is-collapsed .rail__number { opacity: 0; }
-.rail.is-collapsed .rail__system { justify-content: center; padding-inline: 0; background: transparent; }
-.rail.is-collapsed .rail__foot { padding-inline: 6px; }
-.rail.is-collapsed .rail__foot-actions { grid-template-columns: 1fr; justify-items: center; }
-.rail.is-collapsed .rail__utility { width: 38px; padding: 0; gap: 0; }
-.rail.is-collapsed .rail__utility span { display: none; }
-
-.frame {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  margin-left: calc(var(--shell-sidebar) + 32px);
-  transition: margin-left 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
-}
-
-.frame.is-wide { margin-left: calc(var(--shell-sidebar-collapsed) + 32px); }
-
-.bar {
-  position: sticky;
-  top: 16px;
-  z-index: var(--z-sticky);
-  display: grid;
-  grid-template-columns: minmax(180px, auto) minmax(260px, 1fr) auto;
-  align-items: center;
-  gap: var(--s4);
-  min-height: 70px;
-  margin: 16px 18px 0 0;
-  padding: 10px 13px 10px 20px;
-  border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
-  border-radius: 19px;
-  background: color-mix(in srgb, var(--surface-page) 78%, transparent);
-  box-shadow: var(--lift-2);
-  backdrop-filter: blur(24px) saturate(1.35);
-}
-
-.bar__burger { display: none; }
-
-.bar__title { display: grid; gap: 1px; min-width: 0; }
-.bar__index { color: var(--ink-faint); font-size: 7px; letter-spacing: 0.13em; }
-.bar__title-line { display: flex; align-items: baseline; gap: 7px; }
-.bar__heading { margin: 0; font-size: var(--fn-xl); font-weight: var(--weight-bold); letter-spacing: var(--track-tight); white-space: nowrap; }
-.bar__crumb { display: inline-flex; align-items: center; gap: 2px; color: var(--ink-faint); font-size: var(--fn-xs); white-space: nowrap; }
-
-.bar__search { display: flex; justify-content: center; min-width: 0; }
-.bar__field { width: min(100%, 520px); }
-.bar__field :deep(.ui-input) { border-radius: 12px; background: color-mix(in srgb, var(--surface-inset) 76%, transparent); }
-
-.bar__kbd { display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: transparent; }
-.bar__kbd kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 3px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-sunken); color: var(--ink-faint); font-family: var(--font-mono); font-size: 8px; }
-.bar__kbd:hover kbd { border-color: var(--signal-deep); color: var(--signal-deep); }
-
-.bar__tools { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.bar__live { display: inline-flex; align-items: center; gap: 5px; margin-right: 7px; color: var(--ink-faint); font-family: var(--font-mono); font-size: 8px; letter-spacing: 0.1em; }
-.bar__live span { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); animation: live-pulse 2s ease-in-out infinite; }
-@keyframes live-pulse { 50% { opacity: 0.35; transform: scale(0.72); } }
-
-.bar__user { padding-inline: 5px 9px; margin-left: 4px; border: 1px solid var(--line-faint); border-radius: 11px; background: color-mix(in srgb, var(--surface-raised) 68%, transparent); }
-.bar__avatar { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 8px; background: var(--signal); color: var(--signal-ink); font-size: var(--fn-2xs); font-weight: var(--weight-bold); }
-.bar__username { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.stage {
-  flex: 1;
-  width: 100%;
-  min-width: 0;
-  max-width: var(--shell-max);
-  margin: 0 auto;
-  padding: 26px 28px 72px 10px;
-}
-
+.stage { max-width: 1664px; padding-inline: clamp(16px, 3.2vw, 56px); }
+.site-brand { grid-area: brand; justify-self: start; display: inline-flex; align-items: center; flex: none; gap: 10px; color: var(--ink-max); font-size: 19px; font-weight: 720; letter-spacing: -.045em; white-space: nowrap; }
+.brand-mark { display: block; flex: none; width: 34px; height: 34px; }
+.site-nav { grid-area: nav; display: flex; align-self: stretch; gap: 2px; min-width: 0; }
+.site-nav__short { display: none; }
+.site-nav__link { position: relative; display: inline-flex; align-items: center; padding: 0 clamp(7px, .8vw, 13px); color: var(--ink-muted); font-size: 13px; font-weight: 580; white-space: nowrap; }
+.site-nav__link:hover, .site-nav__link.is-active { color: var(--signal-deep); }
+.site-nav__link.is-active::after { position: absolute; inset: auto 8px -1px; height: 3px; border-radius: 2px 2px 0 0; background: var(--signal); content: ''; }
+.site-nav__link:focus-visible { outline: 2px solid var(--signal-deep); outline-offset: -3px; box-shadow: none; }
+.bar__search { grid-area: search; justify-self: end; width: 100%; max-width: 248px; min-width: 0; }
+.bar__search :deep(.ui-pop__anchor) { width: 100%; }
+.bar__field { width: 100%; border-radius: 7px; background: var(--surface-inset); }
+.bar__kbd { display: inline-flex; gap: 3px; align-items: center; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-raised); color: var(--ink-muted); font-size: 11px; white-space: nowrap; }
+.bar__kbd kbd { font-family: inherit; }
+.bar__kbd:hover { color: var(--signal-deep); }
+.bar__tools { grid-area: tools; justify-self: end; }
+.bar__tools, .bar__actions, .bar__identity { display: flex; flex: none; align-items: center; gap: 3px; }
+.bar__identity { margin-left: 5px; padding-left: 7px; border-left: 1px solid var(--line-faint); }
+.bar__tool.ui-btn, .bar__user.ui-btn { height: 34px; border-radius: 7px; }
+.bar__tool.ui-btn { width: 34px; padding-inline: 0; }
+.bar__mobile-search.ui-btn { display: none; }
+.bar__tool--upgrade.ui-btn { color: var(--ok); background: var(--ok-wash); }
+.bar__tool--upgrade.ui-btn:hover:not(:disabled) { color: var(--ok); background: color-mix(in srgb, var(--ok) 17%, var(--surface-raised)); }
+.bar__user.ui-btn { gap: 6px; padding: 0 5px 0 2px; }
+.bar__user :deep(.ui-btn__label) { display: flex; align-items: center; gap: 5px; }
+.bar__avatar { display: block; flex: none; }
+.avatar-bg { fill: var(--surface-active); stroke: var(--line); }
+.avatar-body { fill: var(--signal-deep); }
+.avatar-accent { fill: var(--signal); }
+.avatar-head { fill: var(--signal-deep); }
+.bar__username { max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar__chevron { color: var(--ink-faint); }
+.stage { padding-top: 25px; padding-bottom: 55px; }
+.stage:focus { box-shadow: none; }
 .hits { display: grid; max-height: 380px; overflow-y: auto; padding: 6px; }
-.hits__row { display: flex; align-items: flex-start; gap: var(--s3); width: 100%; padding: 10px; border: 0; border-radius: 10px; background: transparent; text-align: left; }
+.hits__row { display: flex; align-items: flex-start; gap: var(--s3); width: 100%; padding: 10px; border: 0; border-radius: 6px; background: transparent; text-align: left; }
 .hits__row:hover { background: var(--surface-hover); }
-.hits__kind { flex-shrink: 0; padding: 2px 6px; border-radius: 4px; font-size: var(--fn-2xs); font-weight: var(--weight-semibold); }
+.hits__kind { flex-shrink: 0; padding: 2px 6px; border-radius: 4px; font-size: var(--fn-2xs); font-weight: 600; }
 .hits__kind.account { background: var(--signal-wash); color: var(--signal-deep); }
 .hits__kind.log { background: var(--info-wash); color: var(--info); }
 .hits__body { display: grid; gap: 1px; min-width: 0; }
-.hits__title { overflow: hidden; color: var(--ink-max); font-size: var(--fn-sm); font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
-.hits__desc { color: var(--ink-muted); font-size: var(--fn-xs); }
-
-.tabs { display: none; }
-
-@media (max-width: 1120px) {
-  .bar { grid-template-columns: minmax(150px, auto) 1fr auto; }
-  .bar__live { display: none; }
-  .bar__username { display: none; }
+.hits__title { overflow: hidden; color: var(--ink-max); font-size: var(--fn-sm); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.hits__desc { color: var(--ink-muted); font-size: var(--fn-xs); overflow-wrap: anywhere; }
+@media (max-width: 1199px) { .bar__kbd { display: none; } }
+@media (max-width: 1280px) { .bar__username { display: none; } }
+@media (max-width: 1080px) {
+  .shell { --site-header-height: 99px; }
+  .site-header__inner {
+    grid-template: 'brand search tools' minmax(55px, auto) 'nav nav nav' 43px / auto minmax(0, 1fr) auto;
+    column-gap: 14px;
+  }
+  .bar__search { max-width: 310px; }
+  .site-nav { justify-content: space-between; gap: 2px; border-top: 1px solid var(--line-faint); }
+  .site-nav__link { flex: 1; justify-content: center; padding-inline: 6px; }
+  .site-nav__link.is-active::after { inset-inline: 12px; bottom: 0; }
+  .stage { padding-top: 20px; }
 }
-
-@media (max-width: 900px) {
-  .rail { top: 10px; bottom: 10px; left: 10px; width: min(270px, calc(100vw - 20px)); transform: translateX(calc(-100% - 20px)); box-shadow: var(--lift-4); }
-  .rail.is-mobile-open { transform: translateX(0); }
-  .rail.is-collapsed { width: min(270px, calc(100vw - 20px)); }
-  .rail.is-collapsed .rail__section-label,
-  .rail.is-collapsed .rail__label,
-  .rail.is-collapsed .rail__arrow,
-  .rail.is-collapsed .rail__utility span { display: inline; opacity: 1; pointer-events: auto; }
-  /* 移动端折叠态其实是全宽抽屉，这两块要恢复成各自原本的 grid（不是 inline，否则内部行会塌成一行） */
-  .rail.is-collapsed .rail__id,
-  .rail.is-collapsed .rail__system-copy { display: grid; opacity: 1; pointer-events: auto; }
-  .rail.is-collapsed .rail__brand { justify-content: flex-start; gap: var(--s3); padding-inline: var(--s4); }
-  .rail.is-collapsed .rail__item { grid-template-columns: 24px 20px minmax(0, 1fr) 14px; gap: 8px; justify-content: initial; padding: 0 11px; }
-  .rail.is-collapsed .rail__number { opacity: 1; }
-  .rail.is-collapsed .rail__foot { padding-inline: 10px; }
-  .rail.is-collapsed .rail__foot-actions { grid-template-columns: 1fr 1fr; justify-items: stretch; }
-  .rail.is-collapsed .rail__utility { width: auto; padding: 0 8px; gap: 7px; }
-  .frame,
-  .frame.is-wide { margin-left: 0; }
-  .bar { top: 10px; grid-template-columns: auto minmax(0, 1fr) auto; min-height: 62px; margin: 10px 10px 0; padding: 8px 10px; border-radius: 16px; }
-  .bar__burger { display: inline-flex; }
-  .bar__title { display: none; }
-  .bar__search { justify-content: stretch; }
-  .bar__tools > :not(:last-child) { display: none; }
-  .stage { padding: 24px 12px calc(var(--s20) + env(safe-area-inset-bottom)); }
-  .tabs { position: fixed; right: 10px; bottom: 10px; left: 10px; z-index: var(--z-nav); display: grid; grid-auto-flow: column; overflow: hidden; border: 1px solid var(--line); border-radius: 17px; background: color-mix(in srgb, var(--surface-page) 88%, transparent); box-shadow: var(--lift-4); backdrop-filter: blur(20px); padding-bottom: env(safe-area-inset-bottom); }
-  .tabs__item { position: relative; display: grid; justify-items: center; gap: 3px; padding: 8px 2px 7px; border: 0; background: transparent; color: var(--ink-faint); font-size: 8px; font-weight: var(--weight-medium); }
-  .tabs__item::after { content: ""; position: absolute; top: 0; width: 18px; height: 2px; border-radius: 2px; background: var(--signal); opacity: 0; }
-  .tabs__item.is-active { color: var(--signal-deep); }
-  .tabs__item.is-active::after { opacity: 1; }
+@media (max-width: 640px) {
+  .shell { --site-header-height: 93px; }
+  .site-header__inner {
+    grid-template: 'brand tools' 50px 'nav nav' 42px 'search search' auto / minmax(0, 1fr) auto;
+    padding-inline: 12px;
+    column-gap: 7px;
+  }
+  .stage { padding: 16px 12px 32px; }
+  .site-brand { min-width: 0; gap: 6px; font-size: 16px; }
+  .brand-mark { width: 29px; height: 29px; }
+  .bar__search, .bar__user :deep(.ui-btn__label), .site-nav__label { display: none; }
+  .site-header__inner.is-searching .bar__search { display: block; max-width: none; padding-block: 6px 9px; }
+  .bar__field { min-height: 38px; }
+  .bar__field :deep(.ui-input__control) { font-size: 16px; }
+  .bar__mobile-search.ui-btn { display: inline-flex; }
+  .bar__tools, .bar__actions, .bar__identity { gap: 1px; }
+  .bar__identity { margin-left: 2px; padding-left: 3px; }
+  .bar__tool.ui-btn, .bar__user.ui-btn, .bar__tools :deep(.notification-trigger) { width: 36px; height: 44px; padding: 0; }
+  .site-nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; }
+  .site-nav__link { min-width: 0; padding-inline: 0; font-size: 12px; }
+  .site-nav__link.is-active::after { inset-inline: 6px; }
+  .site-nav__short { display: inline; }
 }
-
-@media (max-width: 620px) {
-  .bar { gap: 5px; }
-  .bar__field :deep(input) { font-size: 11px; }
-  .bar__user { padding: 0; border: 0; background: transparent; }
-  .bar__username { display: none; }
+@media (max-width: 378px) { .site-brand__name { display: none; } }
+@media (max-height: 430px) {
+  .shell { --site-header-height: 0px; }
+  .site-header { position: static; }
 }
 </style>

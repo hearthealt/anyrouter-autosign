@@ -1,19 +1,27 @@
 <template>
   <div class="trend-shell" v-if="hasTrend">
-    <div ref="chartRef" class="trend-chart-container"></div>
+    <div ref="chartRef" class="trend-chart-container" role="img" aria-label="签到成功、失败次数及奖励趋势"></div>
     <div class="trend-legend">
       <span class="legend-item"><span class="dot success"></span>成功</span>
       <span class="legend-item"><span class="dot fail"></span>失败</span>
-      <span class="legend-item"><span class="dot reward"></span>美元奖励</span>
+      <span v-if="hasReward" class="legend-item"><span class="dot reward"></span>美元奖励</span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import * as echarts from 'echarts'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { init, use, type ComposeOption, type ECharts } from 'echarts/core'
+import { BarChart, LineChart, type BarSeriesOption, type LineSeriesOption } from 'echarts/charts'
+import { GridComponent, TooltipComponent, type GridComponentOption, type TooltipComponentOption } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
 import type { DailyTrend } from '../../types'
 import { escapeHtml, formatRewardTotals } from '../../utils'
+import { motionReduced } from '../../design/useMotionPreference'
+
+use([BarChart, LineChart, GridComponent, TooltipComponent, CanvasRenderer])
+type SignChartOption = ComposeOption<BarSeriesOption | LineSeriesOption | GridComponentOption | TooltipComponentOption>
 
 const props = defineProps<{
   data: DailyTrend[]
@@ -21,32 +29,26 @@ const props = defineProps<{
 }>()
 
 const chartRef = ref<HTMLElement | null>(null)
-let chart: echarts.ECharts | null = null
+let chart: ECharts | null = null
+let resizeObserver: ResizeObserver | null = null
 
-const hasTrend = ref(false)
+const hasTrend = computed(() => props.data.length > 0)
+const hasReward = computed(() => props.data.some(day => Number(day.reward || 0) > 0))
 
 // 获取图表主题配置
 const getChartTheme = () => {
-  return props.isDark ? {
+  const styles = getComputedStyle(document.documentElement)
+  const token = (name: string) => styles.getPropertyValue(name).trim()
+  return {
     backgroundColor: 'transparent',
-    textColor: 'rgba(255, 255, 255, 0.7)',
-    axisLineColor: 'rgba(255, 255, 255, 0.1)',
-    splitLineColor: 'rgba(255, 255, 255, 0.06)',
-    tooltipBg: '#16181c',
-    tooltipBorder: '#2a2d33',
-    successColor: '#22c55e',
-    failColor: '#ef4444',
-    rewardColor: '#f59e0b'
-  } : {
-    backgroundColor: 'transparent',
-    textColor: 'rgba(11, 12, 14, 0.6)',
-    axisLineColor: 'rgba(11, 12, 14, 0.1)',
-    splitLineColor: 'rgba(11, 12, 14, 0.05)',
-    tooltipBg: '#ffffff',
-    tooltipBorder: '#e3e5e8',
-    successColor: '#16a34a',
-    failColor: '#dc2626',
-    rewardColor: '#d97706'
+    textColor: token('--ink-muted'),
+    axisLineColor: token('--line'),
+    splitLineColor: token('--line-faint'),
+    tooltipBg: token('--surface-overlay'),
+    tooltipBorder: token('--line'),
+    successColor: token('--signal'),
+    failColor: props.isDark ? '#eda6a9' : '#d48289',
+    rewardColor: props.isDark ? '#e3bd7b' : '#a3712d'
   }
 }
 
@@ -73,15 +75,16 @@ const formatShortDate = (dateStr: string): string => {
 
 // 初始化图表
 const initChart = () => {
-  if (!chartRef.value || !props.data?.length) return
+  if (chart || !chartRef.value || !props.data?.length) return
 
-  chart = echarts.init(chartRef.value, null, {
+  chart = init(chartRef.value, null, {
     useDirtyRect: true,
     useCoarsePointer: true,
     renderer: 'canvas'
   })
   updateChart()
-  window.addEventListener('resize', handleResize, { passive: true })
+  resizeObserver = new ResizeObserver(handleResize)
+  resizeObserver.observe(chartRef.value)
 }
 
 // 更新图表
@@ -90,12 +93,14 @@ const updateChart = () => {
 
   const theme = getChartTheme()
   const data = props.data
-  const hasReward = data.some(d => Number(d.reward || 0) > 0)
+  const showReward = hasReward.value
 
-  const option: echarts.EChartsOption = {
+  const option: SignChartOption = {
     backgroundColor: theme.backgroundColor,
+    animation: !motionReduced(),
     tooltip: {
       trigger: 'axis',
+      confine: true,
       axisPointer: { type: 'shadow' },
       backgroundColor: theme.tooltipBg,
       borderColor: theme.tooltipBorder,
@@ -127,10 +132,10 @@ const updateChart = () => {
       }
     },
     grid: {
-      left: '3%',
-      right: '3%',
-      bottom: '12%',
-      top: '8%',
+      left: 8,
+      right: 8,
+      bottom: 3,
+      top: 12,
       containLabel: true
     },
     xAxis: {
@@ -152,12 +157,12 @@ const updateChart = () => {
         axisTick: { show: false },
         axisLabel: { color: theme.textColor, fontSize: 10 },
         splitLine: {
-          lineStyle: { color: theme.splitLineColor, type: 'dashed' }
+          lineStyle: { color: theme.splitLineColor }
         }
       },
       {
         type: 'value',
-        show: hasReward,
+        show: showReward,
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
@@ -200,17 +205,17 @@ const updateChart = () => {
         data: data.map(d => d.reward || 0),
         smooth: true,
         symbol: 'circle',
-        symbolSize: hasReward ? 5 : 0,
+        symbolSize: showReward ? 5 : 0,
         lineStyle: {
           color: theme.rewardColor,
-          width: hasReward ? 2 : 0
+          width: showReward ? 2 : 0
         },
         itemStyle: {
           color: theme.rewardColor,
           borderColor: props.isDark ? '#16181c' : '#fff',
           borderWidth: 2
         },
-        emphasis: { disabled: !hasReward }
+        emphasis: { disabled: !showReward }
       }
     ]
   }
@@ -222,35 +227,21 @@ const handleResize = () => {
   chart?.resize()
 }
 
-// 监听数据变化
-watch(() => props.data, (newVal) => {
-  hasTrend.value = newVal && newVal.length > 0
-  if (hasTrend.value) {
-    nextTick(() => {
-      if (!chart) {
-        initChart()
-      } else {
-        updateChart()
-      }
-    })
-  }
-}, { immediate: true, deep: true })
-
-// 监听主题变化
-watch(() => props.isDark, () => {
-  updateChart()
-})
-
-onMounted(() => {
-  if (props.data?.length) {
-    initChart()
-  }
-})
-
-onUnmounted(() => {
-  window.removeEventListener('resize', handleResize)
+function disposeChart() {
+  resizeObserver?.disconnect()
+  resizeObserver = null
   chart?.dispose()
-})
+  chart = null
+}
+
+watch([chartRef, () => props.data, () => props.isDark], ([element]) => {
+  if (!element || (chart && chart.getDom() !== element)) disposeChart()
+  if (!element) return
+  if (chart) updateChart()
+  else initChart()
+}, { flush: 'post' })
+
+onBeforeUnmount(disposeChart)
 </script>
 
 <style scoped>
@@ -284,15 +275,15 @@ onUnmounted(() => {
 }
 
 .legend-item .dot.success {
-  background: var(--success-color);
+  background: var(--signal);
 }
 
 .legend-item .dot.fail {
-  background: var(--error-color);
+  background: #d48289;
 }
 
 .legend-item .dot.reward {
-  background: var(--warning-color);
+  background: #a3712d;
 }
 
 .trend-chart-container {

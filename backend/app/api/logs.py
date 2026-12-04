@@ -1,8 +1,9 @@
 """
 系统日志 API
 """
-import os
 import json
+import re
+from collections import deque
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, List
@@ -10,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.config import settings
+from app.core.logging import format_log_timestamp
 from app.database import get_db
 from app.models import User
 from app.models.audit_log import AuditAction
@@ -20,6 +21,8 @@ from app.services.log_cleanup import cleanup_log_files, format_size, get_log_dir
 from app.api.deps import get_current_user
 
 router = APIRouter(prefix="/logs", tags=["系统日志"])
+ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
+TEXT_LOG = re.compile(r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s+(\S+)\s+-\s+(.+)")
 
 
 @router.get("/files", response_model=ApiResponse)
@@ -82,6 +85,7 @@ def get_logs(
 
         # 解析日志行
         parsed_logs = []
+        keyword_lower = keyword.lower() if keyword else ""
         for line in all_lines:
             log_entry = parse_log_line(line)
             if log_entry:
@@ -89,7 +93,7 @@ def get_logs(
                 if level and log_entry.get("level", "").upper() != level.upper():
                     continue
                 # 关键词搜索
-                if keyword and keyword.lower() not in line.lower():
+                if keyword_lower and keyword_lower not in line.lower() and keyword_lower not in log_entry["timestamp"].lower():
                     continue
                 parsed_logs.append(log_entry)
 
@@ -195,16 +199,20 @@ def clear_log(filename: str):
 
 def read_file_tail(filepath: Path, max_lines: int = 1000) -> List[str]:
     """从文件尾部读取指定行数"""
-    lines = []
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
-            # 使用 deque 或者直接读取（小文件）
-            all_lines = f.readlines()
-            # 取最后 max_lines 行，并反转（最新的在前）
-            lines = all_lines[-max_lines:][::-1]
-    except Exception:
-        pass
-    return lines
+            return list(reversed(deque(f, maxlen=max_lines)))
+    except OSError:
+        return []
+
+
+def normalize_log_timestamp(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        return ""
+    try:
+        return format_log_timestamp(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    except ValueError:
+        return value
 
 
 def parse_log_line(line: str) -> Optional[dict]:
@@ -218,8 +226,8 @@ def parse_log_line(line: str) -> Optional[dict]:
         try:
             data = json.loads(line)
             return {
-                "timestamp": data.get("timestamp", ""),
-                "level": data.get("level", "INFO"),
+                "timestamp": normalize_log_timestamp(data.get("timestamp")),
+                "level": ANSI_COLOR.sub("", str(data.get("level") or "INFO")).strip().upper(),
                 "logger": data.get("logger", ""),
                 "message": data.get("message", ""),
                 "raw": line,
@@ -231,9 +239,7 @@ def parse_log_line(line: str) -> Optional[dict]:
             pass
 
     # 解析文本格式: 2025-12-30 10:15:30 [INFO] app.main - message
-    import re
-    pattern = r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s+(\S+)\s+-\s+(.+)"
-    match = re.match(pattern, line)
+    match = TEXT_LOG.match(ANSI_COLOR.sub("", line))
     if match:
         return {
             "timestamp": match.group(1),

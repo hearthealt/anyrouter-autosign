@@ -12,8 +12,52 @@
   行悬停时左缘亮起一条 signal 色，动效只做确认反馈不做装饰。
 -->
 <template>
-  <div class="grid" :class="[`grid--${size}`, { 'is-loading': loading }]">
-    <div ref="scroller" class="grid__scroll">
+  <div ref="grid" class="grid" :class="[`grid--${size}`, { 'is-loading': loading }]" :aria-busy="loading">
+    <div v-if="compactLayout && compactTitle">
+      <div v-if="hasSelection || sortChoices.length > 1" class="grid__compact-tools">
+        <UiCheckbox v-if="hasSelection" size="small" :checked="allChecked" :indeterminate="someChecked" :disabled="!data.length" @update:checked="toggleAll">
+          全选本页
+        </UiCheckbox>
+        <UiSelect v-if="sortChoices.length > 1" class="grid__compact-sort" size="small" :value="currentSort" :options="sortChoices" aria-label="记录排序" @update:value="selectSort" />
+      </div>
+      <ul v-if="data.length" class="grid__records">
+        <li v-for="(row, index) in data" :key="keyOf(row, index)" class="grid-record"
+          :class="[rowClassName?.(row, index), { 'is-checked': isChecked(keyOf(row, index)) }]">
+          <div class="grid-record__head">
+            <UiCheckbox v-if="hasSelection" class="grid-record__check" size="small" :checked="isChecked(keyOf(row, index))"
+              @update:checked="value => toggleRow(keyOf(row, index), value)">
+              <span class="grid__sr-only">选择第 {{ index + 1 }} 条记录</span>
+            </UiCheckbox>
+            <div class="grid-record__title"><RenderCell :node="cell(compactTitle, row, index)" /></div>
+            <button v-if="compactDetails.length" type="button" class="grid-record__more"
+              :aria-expanded="expandedKey === keyOf(row, index)"
+              :aria-label="expandedKey === keyOf(row, index) ? '收起记录详情' : '展开记录详情'"
+              @click="toggleDetails(keyOf(row, index))">
+              <ChevronDown :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <dl v-if="compactPreview.length" class="grid-record__preview">
+            <div v-for="col in compactPreview" :key="col.key" class="grid-record__fact">
+              <dt>{{ col.title }}</dt>
+              <dd><RenderCell :node="cell(col, row, index)" /></dd>
+            </div>
+          </dl>
+          <dl v-if="expandedKey === keyOf(row, index)" class="grid-record__details">
+            <div v-for="col in compactDetails" :key="col.key || col.title" class="grid-record__fact">
+              <dt>{{ col.title }}</dt>
+              <dd><RenderCell :node="cell(col, row, index)" /></dd>
+            </div>
+          </dl>
+          <div v-if="compactActions" class="grid-record__actions"><RenderCell :node="cell(compactActions, row, index)" /></div>
+        </li>
+      </ul>
+      <ul v-else-if="loading" class="grid__records" aria-hidden="true">
+        <li v-for="n in skeletonRows" :key="n" class="grid-record grid-record--skeleton">
+          <UiSkeleton text width="48%" /><UiSkeleton text width="70%" />
+        </li>
+      </ul>
+    </div>
+    <div v-else class="grid__scroll">
       <table class="grid__table" :style="{ minWidth: scrollX ? `${scrollX}px` : undefined }">
         <colgroup>
           <col v-for="(col, i) in normalized" :key="`c-${i}`" :style="colStyle(col)" />
@@ -108,11 +152,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, type VNodeChild } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, type VNodeChild } from 'vue'
 import { ChevronDown, ChevronsUpDown, ChevronUp } from 'lucide-vue-next'
 import RenderCell from './RenderCell'
 import UiCheckbox from './UiCheckbox.vue'
 import UiSkeleton from './UiSkeleton.vue'
+import UiSelect from './UiSelect.vue'
 import UiTooltip from './UiTooltip.vue'
 
 export type SortOrder = false | 'ascend' | 'descend'
@@ -141,6 +186,14 @@ export interface GridSortState {
  */
 export type GridColumns<T = any> = GridColumn<T>[]
 
+interface GridCompactOptions {
+  title: string
+  preview?: string[]
+  actions?: string
+  maxWidth?: number
+}
+
+const COMPACT_WIDTH = 760
 const props = withDefaults(defineProps<{
   columns?: GridColumn[]
   data?: any[]
@@ -149,6 +202,7 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   size?: 'small' | 'medium'
   scrollX?: number
+  compact?: GridCompactOptions
   rowClassName?: (row: any, index: number) => string | undefined
   skeletonRows?: number
 }>(), {
@@ -164,9 +218,46 @@ const emit = defineEmits<{
   'update:checkedRowKeys': [keys: Array<string | number>]
 }>()
 
-const scroller = ref<HTMLElement | null>(null)
+const grid = ref<HTMLElement | null>(null)
+const compactLayout = ref(false)
+const expandedKey = ref<string | number | null>(null)
+let observer: ResizeObserver | undefined
 
 const normalized = computed(() => props.columns.filter(Boolean))
+const hasSelection = computed(() => normalized.value.some(col => col.type === 'selection'))
+const compactTitle = computed(() => props.compact && normalized.value.find(col => col.key === props.compact?.title))
+const compactActions = computed(() => props.compact?.actions ? normalized.value.find(col => col.key === props.compact?.actions) : undefined)
+const compactPreview = computed(() => (props.compact?.preview ?? []).flatMap(key => {
+  const col = normalized.value.find(candidate => candidate.key === key)
+  return col ? [col] : []
+}))
+const compactDetails = computed(() => normalized.value.filter(col =>
+  col.type !== 'selection' && col !== compactTitle.value && col !== compactActions.value && !compactPreview.value.includes(col),
+))
+
+function measureWidth() {
+  const width = grid.value?.clientWidth ?? 0
+  if (width > 0) compactLayout.value = width <= (props.compact?.maxWidth ?? COMPACT_WIDTH)
+}
+
+onMounted(() => {
+  if (!props.compact || !grid.value) return
+  measureWidth()
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(measureWidth)
+    observer.observe(grid.value)
+  } else {
+    window.addEventListener('resize', measureWidth)
+  }
+})
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  if (props.compact && !observer) window.removeEventListener('resize', measureWidth)
+})
+
+function toggleDetails(key: string | number) {
+  expandedKey.value = expandedKey.value === key ? null : key
+}
 
 function colStyle(col: GridColumn) {
   const width = col.width ?? col.minWidth
@@ -240,6 +331,29 @@ function toggleSort(col: GridColumn) {
   emit('update:sorter', next ? { columnKey: col.key, order: next } : null)
 }
 
+const sortChoices = computed(() => [
+  { value: 'default', label: '默认排序', state: null },
+  ...normalized.value.flatMap(col => {
+    if (!col.sorter || !col.key) return []
+    const key = col.key
+    return (['ascend', 'descend'] as const).map(order => ({
+      value: `${key}:${order}`,
+      label: `${col.title || key} · ${order === 'ascend' ? '升序' : '降序'}`,
+      state: { columnKey: key, order },
+    }))
+  }),
+])
+
+const currentSort = computed(() => {
+  const col = normalized.value.find(option => option.key && option.sorter && option.sortOrder)
+  return col ? `${col.key}:${col.sortOrder}` : 'default'
+})
+
+function selectSort(value: unknown) {
+  const choice = sortChoices.value.find(option => option.value === value)
+  if (choice) emit('update:sorter', choice.state)
+}
+
 /* ── 选择 */
 
 const checkedSet = computed(() => new Set(props.checkedRowKeys))
@@ -273,6 +387,7 @@ function toggleAll(checked: boolean) {
 <style scoped>
 .grid {
   position: relative;
+  min-width: 0;
   border: 1px solid var(--line-faint);
   border-radius: var(--r-md);
   background: var(--surface-raised);
@@ -438,4 +553,30 @@ function toggleAll(checked: boolean) {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(412%); }
 }
+/* Use the list's width rather than guessing the device from its screen size. */
+.grid__compact-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 7px 12px; border-bottom: 1px solid var(--line-faint); background: var(--surface-inset); }
+.grid__compact-sort { width: min(100%, 154px); margin-inline-start: auto; }
+.grid__compact-sort :deep(.ui-select__field) { min-height: 34px; }
+.grid__records { display: grid; margin: 0; padding: 0; list-style: none; }
+.grid-record { min-width: 0; padding: 8px 12px 9px; }
+.grid-record + .grid-record { border-top: 1px solid var(--line-faint); }
+.grid-record.is-checked { background: var(--signal-wash); }
+.grid-record--skeleton { display: grid; gap: 7px; min-height: 62px; }
+.grid-record__head { display: flex; align-items: center; min-height: 36px; gap: 8px; }
+.grid-record__check { flex: none; padding-block: 8px; }
+.grid-record__title { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--ink-max); font-weight: 630; }
+.grid-record__more { display: grid; flex: none; place-items: center; width: 42px; height: 42px; margin-inline-end: -3px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-muted); }
+.grid-record__more:hover, .grid-record__more[aria-expanded='true'] { color: var(--signal-deep); background: var(--surface-hover); }
+.grid-record__more[aria-expanded='true'] svg { transform: rotate(180deg); }
+.grid-record__preview { display: flex; flex-wrap: wrap; align-items: start; gap: 4px 16px; margin: 5px 0 0; }
+.grid-record__fact { display: flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; font-size: var(--fn-xs); }
+.grid-record__fact dt { flex: none; color: var(--ink-muted); white-space: nowrap; }
+.grid-record__fact dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--ink-strong); }
+.grid-record__fact :deep(.external-link .link-text) { white-space: normal; overflow-wrap: anywhere; }
+.grid-record__details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 8px 0 0; padding-block: 8px 2px; border-top: 1px solid var(--line-faint); }
+.grid-record__details .grid-record__fact { display: contents; }
+.grid-record__actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+.grid-record__actions :deep(.actions), .grid-record__actions :deep(.row-actions) { flex-wrap: wrap; }
+.grid-record__actions :deep(.ui-btn) { min-width: 36px; min-height: 36px; }
+.grid__sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>

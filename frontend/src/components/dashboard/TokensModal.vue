@@ -1,179 +1,146 @@
 <template>
-  <UiModal v-model:show="visible" bare :width="680" :mask-closable="false">
-    <div class="modal-container tokens-modal">
-      <div class="modal-header">
-        <div class="modal-title-group">
-          <div class="modal-icon">
-            <KeyRound :size="18" />
-          </div>
-          <div>
-            <span class="modal-code">ACCESS KEY / VAULT</span>
-            <h3>API 令牌</h3>
-            <span class="modal-subtitle">{{ account?.username }}</span>
-          </div>
-        </div>
-        <UiButton text @click="close">
-          <X :size="20" />
+  <UiModal v-model:show="visible" title="API 令牌" :width="660" :mask-closable="false">
+    <div class="tokens-toolbar">
+      <div class="tokens-stats">
+        <strong v-if="account?.username" class="tokens-account" :title="account.username">{{ account.username }}</strong>
+        <span class="tokens-label">{{ tokens.length }} 个令牌</span>
+      </div>
+      <div class="tokens-actions">
+        <UiButton size="small" type="primary" @click="openAddDrawer">
+          <template #icon><Plus /></template>
+          添加令牌
+        </UiButton>
+        <UiButton size="small" secondary @click="$emit('sync')" :loading="syncing">
+          <template #icon><RefreshCw /></template>
+          同步令牌
         </UiButton>
       </div>
+    </div>
 
-      <div class="modal-body tokens-body">
-        <div class="tokens-toolbar">
-          <div class="tokens-stats">
-            <span class="tokens-count">{{ tokens.length }}</span>
-            <span class="tokens-label">个令牌</span>
+    <UiLoading :show="loading">
+      <div v-if="tokens.length > 0" class="tokens-list">
+        <div v-for="token in tokens" :key="token.id" class="token-card">
+          <div class="token-header">
+            <div class="token-name">{{ token.name || '未命名令牌' }}</div>
+            <div class="token-quota">
+              <span class="quota-used">已用 {{ formatQuota(token.used_quota) }}</span>
+              <UiTag v-if="token.unlimited_quota" size="tiny" :bordered="false" type="success">无限</UiTag>
+              <UiTag v-else size="tiny" :bordered="false" type="info">{{ formatQuota(token.used_quota + token.remain_quota) }}</UiTag>
+            </div>
           </div>
-          <div class="tokens-actions">
-            <UiButton size="small" type="primary" @click="openAddDrawer">
-              <template #icon><Plus /></template>
-              添加令牌
-            </UiButton>
-            <UiButton size="small" secondary @click="$emit('sync')" :loading="syncing">
-              <template #icon><RefreshCw /></template>
-              同步令牌
-            </UiButton>
+          <div v-if="token.model_limits" class="token-models">
+            <UiTag
+              v-for="model in parseModels(token.model_limits)"
+              :key="model"
+              size="tiny"
+              :bordered="false"
+            >
+              {{ model }}
+            </UiTag>
+          </div>
+          <div class="token-key-row">
+            <code class="token-key">{{ renderKey(token) }}</code>
+            <div class="token-actions">
+              <UiButton size="tiny" quaternary :aria-label="revealed.has(token.token_id) ? '隐藏令牌' : '显示明文'" :title="revealed.has(token.token_id) ? '隐藏令牌' : '显示明文'" @click="toggleReveal(token)">
+                <template #icon>
+                  <component :is="revealed.has(token.token_id) ? EyeOff : Eye" :size="14" />
+                </template>
+              </UiButton>
+              <UiButton size="tiny" quaternary title="复制令牌" aria-label="复制令牌" @click="copyToken(token.key)">
+                <template #icon><Copy :size="14" /></template>
+              </UiButton>
+              <UiButton size="tiny" quaternary title="编辑令牌" aria-label="编辑令牌" @click="openEditDrawer(token)">
+                <template #icon><Pencil :size="14" /></template>
+              </UiButton>
+              <UiConfirm @positive-click="$emit('delete', token)">
+                <template #trigger>
+                  <UiButton size="tiny" quaternary title="删除令牌" aria-label="删除令牌" :loading="deletingId === token.token_id" style="color: var(--error-color);">
+                    <template #icon><Trash2 :size="14" /></template>
+                  </UiButton>
+                </template>
+                确定删除该令牌吗？
+              </UiConfirm>
+            </div>
           </div>
         </div>
-
-        <UiLoading :show="loading">
-          <div v-if="tokens.length > 0" class="tokens-list">
-            <div v-for="token in tokens" :key="token.id" class="token-card">
-              <div class="token-header">
-                <div class="token-name">{{ token.name || '未命名令牌' }}</div>
-                <div class="token-quota">
-                  <span class="quota-used">已用 {{ formatQuota(token.used_quota) }}</span>
-                  <UiTag v-if="token.unlimited_quota" size="tiny" :bordered="false" type="success">无限</UiTag>
-                  <UiTag v-else size="tiny" :bordered="false" type="info">{{ formatQuota(token.used_quota + token.remain_quota) }}</UiTag>
-                </div>
-              </div>
-              <div v-if="token.model_limits" class="token-models">
-                <UiTag
-                  v-for="model in parseModels(token.model_limits)"
-                  :key="model"
-                  size="tiny"
-                  :bordered="false"
-                >
-                  {{ model }}
-                </UiTag>
-              </div>
-              <div class="token-key-row">
-                <code class="token-key">{{ renderKey(token) }}</code>
-                <div class="token-actions">
-                  <UiButton size="tiny" quaternary :title="revealed.has(token.token_id) ? '隐藏' : '显示明文'" @click="toggleReveal(token)">
-                    <template #icon>
-                      <component :is="revealed.has(token.token_id) ? EyeOff : Eye" :size="14" />
-                    </template>
-                  </UiButton>
-                  <UiButton size="tiny" quaternary @click="copyToken(token.key)">
-                    <template #icon><Copy :size="14" /></template>
-                  </UiButton>
-                  <UiButton size="tiny" quaternary @click="openEditDrawer(token)">
-                    <template #icon><Pencil :size="14" /></template>
-                  </UiButton>
-                  <UiConfirm @positive-click="$emit('delete', token)">
-                    <template #trigger>
-                      <UiButton size="tiny" quaternary :loading="deletingId === token.token_id" style="color: var(--error-color);">
-                        <template #icon><Trash2 :size="14" /></template>
-                      </UiButton>
-                    </template>
-                    确定删除该令牌吗？
-                  </UiConfirm>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div v-else class="tokens-empty">
-            <div class="empty-icon">
-              <KeyRound :size="40" />
-            </div>
-            <div class="empty-text">暂无 API 令牌</div>
-            <div class="empty-hint">点击"同步令牌"从服务器获取</div>
-          </div>
-        </UiLoading>
       </div>
-
-      <div class="modal-footer">
-        <span class="modal-status"><i></i> ENCRYPTED SESSION</span>
-        <UiButton @click="close">关闭</UiButton>
-      </div>
-    </div>
+      <div v-else class="tokens-empty">暂无 API 令牌</div>
+    </UiLoading>
   </UiModal>
 
   <!-- 添加/编辑令牌抽屉 -->
-  <UiDrawer v-model:show="showDrawer" :width="400" kicker="Token" :title="editingToken ? '编辑令牌' : '添加令牌'">
-      <div class="token-form">
-        <div class="form-item">
-          <label class="form-label">令牌名称 <span class="required">*</span></label>
-          <UiInput v-model:value="tokenForm.name" placeholder="请输入令牌名称" />
-        </div>
-        <div class="form-item">
-          <label class="form-label">额度设置</label>
-          <UiSwitch v-model:value="tokenForm.unlimited_quota">
-            <template #checked>无限额度</template>
-            <template #unchecked>限制额度</template>
-          </UiSwitch>
-        </div>
-        <div class="form-item" v-if="!tokenForm.unlimited_quota">
-          <label class="form-label">剩余额度</label>
-          <UiNumberInput v-model:value="tokenForm.remain_quota" :min="0" :step="100000" style="width: 100%;">
-            <template #suffix>（约 ${{ (tokenForm.remain_quota / 500000).toFixed(2) }}）</template>
-          </UiNumberInput>
-        </div>
-        <div class="form-item">
-          <label class="form-label">过期时间</label>
-          <UiSelect
-            v-model:value="tokenForm.expired_time"
-            :options="expireOptions"
-            placeholder="选择过期时间"
-          />
-        </div>
-        <div class="form-item">
-          <label class="form-label">模型限制</label>
-          <UiSwitch v-model:value="tokenForm.model_limits_enabled">
-            <template #checked>启用限制</template>
-            <template #unchecked>不限制</template>
-          </UiSwitch>
-        </div>
-        <div class="form-item" v-if="tokenForm.model_limits_enabled">
-          <label class="form-label">可用模型</label>
-          <UiSelect
-            v-model:value="tokenForm.model_limits_array"
-            multiple
-            filterable
-            :options="availableModelOptions"
-            :loading="loadingModels"
-            placeholder="选择可用模型"
-          />
-        </div>
-        <div class="form-item">
-          <label class="form-label">分组</label>
-          <UiSelect
-            v-model:value="tokenForm.group"
-            :options="tokenGroupOptions"
-            :loading="loadingTokenGroups"
-            placeholder="选择分组"
-          />
-        </div>
-        <div class="form-item">
-          <label class="form-label">IP 白名单（可选）</label>
-          <UiInput v-model:value="tokenForm.allow_ips" placeholder="留空表示不限制，多个 IP 用逗号分隔" />
-        </div>
+  <UiDrawer v-model:show="showDrawer" :width="400" :title="editingToken ? '编辑令牌' : '添加令牌'">
+    <div class="token-form">
+      <div class="form-item">
+        <label class="form-label">令牌名称 <span class="required">*</span></label>
+        <UiInput v-model:value="tokenForm.name" placeholder="请输入令牌名称" />
       </div>
-      <template #footer>
-        <div class="drawer-footer">
-          <UiButton @click="showDrawer = false">取消</UiButton>
-          <UiButton type="primary" @click="handleSaveToken" :loading="savingToken">
-            {{ editingToken ? '保存修改' : '创建令牌' }}
-          </UiButton>
-        </div>
-      </template>
+      <div class="form-item">
+        <label class="form-label">额度设置</label>
+        <UiSwitch v-model:value="tokenForm.unlimited_quota">
+          <template #checked>无限额度</template>
+          <template #unchecked>限制额度</template>
+        </UiSwitch>
+      </div>
+      <div class="form-item" v-if="!tokenForm.unlimited_quota">
+        <label class="form-label">剩余额度</label>
+        <UiNumberInput v-model:value="tokenForm.remain_quota" :min="0" :step="100000" style="width: 100%;">
+          <template #suffix>（约 ${{ (tokenForm.remain_quota / 500000).toFixed(2) }}）</template>
+        </UiNumberInput>
+      </div>
+      <div class="form-item">
+        <label class="form-label">过期时间</label>
+        <UiSelect
+          v-model:value="tokenForm.expired_time"
+          :options="expireOptions"
+          placeholder="选择过期时间"
+        />
+      </div>
+      <div class="form-item">
+        <label class="form-label">模型限制</label>
+        <UiSwitch v-model:value="tokenForm.model_limits_enabled">
+          <template #checked>启用限制</template>
+          <template #unchecked>不限制</template>
+        </UiSwitch>
+      </div>
+      <div class="form-item" v-if="tokenForm.model_limits_enabled">
+        <label class="form-label">可用模型</label>
+        <UiSelect
+          v-model:value="tokenForm.model_limits_array"
+          multiple
+          filterable
+          :options="availableModelOptions"
+          :loading="loadingModels"
+          placeholder="选择可用模型"
+        />
+      </div>
+      <div class="form-item">
+        <label class="form-label">分组</label>
+        <UiSelect
+          v-model:value="tokenForm.group"
+          :options="tokenGroupOptions"
+          :loading="loadingTokenGroups"
+          placeholder="选择分组"
+        />
+      </div>
+      <div class="form-item">
+        <label class="form-label">IP 白名单（可选）</label>
+        <UiInput v-model:value="tokenForm.allow_ips" placeholder="留空表示不限制，多个 IP 用逗号分隔" />
+      </div>
+    </div>
+    <template #footer>
+      <UiButton size="small" @click="showDrawer = false">取消</UiButton>
+      <UiButton size="small" type="primary" @click="handleSaveToken" :loading="savingToken">
+        {{ editingToken ? '保存修改' : '创建令牌' }}
+      </UiButton>
+    </template>
   </UiDrawer>
 </template>
 
 <script setup lang="ts">
 import { UiButton, UiConfirm, UiDrawer, UiInput, UiLoading, UiModal, UiNumberInput, UiSelect, UiSwitch, UiTag } from '../../ui'
 import { ref, computed, watch } from 'vue'
-import { Copy, Eye, EyeOff, KeyRound, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-vue-next'
+import { Copy, Eye, EyeOff, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { accountApi } from '../../api'
 import { useClipboard, useFormat } from '../../composables'
 import type { Account, ApiToken, SelectOption, CreateTokenParams } from '../../types'
@@ -235,10 +202,6 @@ const expireOptions = [
   { label: '90 天', value: 24 * 90 },
   { label: '365 天', value: 24 * 365 }
 ]
-
-const close = () => {
-  visible.value = false
-}
 
 const revealed = ref(new Set<number>())
 
@@ -387,50 +350,31 @@ watch(showDrawer, (val) => {
 </script>
 
 <style scoped>
-.modal-container { display: flex; width: 100%; min-width: 0; min-height: 0; max-height: inherit; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--surface-overlay); box-shadow: var(--lift-4); }
-.tokens-modal { display: flex; min-width: 0; flex-direction: column; color: var(--ink-strong); }
-.modal-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: var(--s4); padding: 16px 20px; border-bottom: 1px solid var(--line-faint); background: linear-gradient(to right, var(--grid-line) 1px, transparent 1px), var(--surface-inset); background-size: 18px 18px; }
-.modal-title-group { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.modal-icon { display: grid; width: 34px; height: 34px; flex: 0 0 auto; place-items: center; border: 1px solid color-mix(in srgb, var(--signal-deep) 26%, transparent); border-radius: 50%; color: var(--signal-deep); background: var(--signal-wash); }
-.modal-code, .modal-status { display: block; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; font-weight: var(--weight-semibold); letter-spacing: .1em; text-transform: uppercase; }
-.modal-header h3 { margin: 4px 0 0; color: var(--ink-max); font-size: var(--fn-lg); font-weight: var(--weight-semibold); }
-.modal-subtitle { display: block; margin-top: 3px; color: var(--ink-muted); font-size: var(--fn-xs); }
-.modal-body { flex: 1; min-width: 0; min-height: 0; max-height: none; padding: 20px; overflow-y: auto; overscroll-behavior: contain; }
-.modal-footer { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: var(--s2); padding: 14px 20px; border-top: 1px solid var(--line-faint); background: var(--surface-inset); }
-.modal-status { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; color: var(--ok); }
-.modal-status i { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px color-mix(in srgb, var(--ok) 55%, transparent); }
-.tokens-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s4); margin-bottom: 16px; }
-.tokens-stats { display: flex; align-items: baseline; gap: 7px; }
-.tokens-count { color: var(--ink-max); font-family: var(--font-display); font-size: clamp(2.4rem, 5vw, 4.4rem); font-weight: var(--weight-semibold); letter-spacing: -.08em; line-height: .82; }
-.tokens-label { color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .1em; }
-.tokens-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.tokens-list { display: flex; flex-direction: column; gap: 10px; }
-.token-card { position: relative; padding: 14px 15px; overflow: hidden; border: 1px solid var(--line-faint); border-radius: var(--r-lg); background: var(--surface-raised); transition: border-color var(--transition-fast), transform var(--transition-bounce), box-shadow var(--transition-bounce); }
-.token-card::before { position: absolute; top: 0; right: 0; left: 0; height: 2px; content: ''; background: linear-gradient(90deg, var(--signal-deep), transparent 62%); }
-.token-card:hover { border-color: var(--line); box-shadow: var(--lift-2); transform: translateY(-2px); }
+.tokens-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 12px; }
+.tokens-stats { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: var(--fn-sm); }
+.tokens-account { min-width: 0; overflow: hidden; color: var(--ink-strong); text-overflow: ellipsis; white-space: nowrap; }
+.tokens-label { flex: none; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.tokens-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.tokens-list { border: 1px solid var(--line-faint); border-radius: var(--r-md); }
+.token-card { padding: 10px 12px; }
+.token-card + .token-card { border-top: 1px solid var(--line-faint); }
 .token-header { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin-bottom: 8px; }
-.token-name { color: var(--ink-strong); font-size: var(--fn-sm); font-weight: var(--weight-semibold); }
-.token-quota { display: inline-flex; align-items: center; gap: 7px; }
+.token-name { min-width: 0; overflow-wrap: anywhere; color: var(--ink-strong); font-size: var(--fn-sm); font-weight: var(--weight-semibold); }
+.token-quota { display: inline-flex; flex: none; align-items: center; gap: 7px; }
 .quota-used { color: var(--ink-faint); font-family: var(--font-mono); font-size: 10px; }
 .token-models { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 9px; }
 .token-key-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding-top: 10px; border-top: 1px solid var(--line-faint); }
-.token-key { min-width: 0; overflow: hidden; color: var(--signal-deep); font-family: var(--font-mono); font-size: var(--fn-xs); text-overflow: ellipsis; white-space: nowrap; }
+.token-key { max-width: 100%; min-width: 0; overflow: hidden; color: var(--signal-deep); font-family: var(--font-mono); font-size: var(--fn-xs); text-overflow: ellipsis; white-space: nowrap; }
 .token-actions { display: flex; flex: 0 0 auto; gap: 2px; }
-.tokens-empty { display: flex; min-height: 250px; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: var(--s8); border: 1px dashed var(--line); color: var(--ink-faint); background: var(--surface-inset); }
-.empty-icon { color: var(--signal-deep); }
-.empty-text { color: var(--ink-strong); font-size: var(--fn-sm); font-weight: var(--weight-semibold); }
-.empty-hint { color: var(--ink-faint); font-size: var(--fn-xs); }
-.token-form { display: flex; flex-direction: column; gap: 16px; }
-.form-item { display: flex; flex-direction: column; gap: 7px; }
+.tokens-empty { padding: 24px 10px; color: var(--ink-muted); font-size: var(--fn-sm); text-align: center; }
+.token-form { display: grid; gap: 12px; }
+.form-item { display: flex; flex-direction: column; gap: 5px; }
 .form-label { color: var(--ink-muted); font-size: var(--fn-xs); font-weight: var(--weight-semibold); }
 .required { margin-left: 2px; color: var(--bad); }
-.drawer-footer { display: flex; justify-content: flex-end; gap: var(--s2); }
 @media (max-width: 560px) {
-  .modal-header, .modal-footer, .modal-body { padding-inline: 16px; }
   .tokens-toolbar { align-items: stretch; flex-direction: column; }
   .tokens-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .token-header, .token-key-row { align-items: flex-start; flex-direction: column; }
   .token-actions { align-self: stretch; justify-content: flex-end; }
-  .modal-status { display: none; }
 }
 </style>

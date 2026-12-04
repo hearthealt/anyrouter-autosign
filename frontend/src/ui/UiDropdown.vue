@@ -6,14 +6,16 @@
 -->
 <template>
   <UiPopover
+    ref="popover"
     v-model:show="open"
+    popup-role="presentation"
     :placement="placement"
     :arrow="false"
     bare
     trigger="click"
     :disabled="disabled"
   >
-    <template #trigger><slot /></template>
+    <template #trigger="{ expanded }"><slot :expanded="expanded" /></template>
 
     <div class="ui-menu" role="menu" @keydown="onKeydown">
       <template v-for="(opt, index) in options" :key="opt.key ?? `d-${index}`">
@@ -24,6 +26,7 @@
           :class="['ui-menu__item', { 'is-danger': opt.tone === 'error', 'is-disabled': opt.disabled }]"
           type="button"
           role="menuitem"
+          tabindex="-1"
           :disabled="opt.disabled"
           @click="select(opt)"
         >
@@ -37,7 +40,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, type Component } from 'vue'
+import { nextTick, ref, watch, type Component } from 'vue'
 import UiPopover from './UiPopover.vue'
 import type { Placement } from './useAnchoredLayer'
 
@@ -64,6 +67,7 @@ withDefaults(defineProps<{
 const emit = defineEmits<{ select: [key: string | number] }>()
 
 const open = ref(false)
+const popover = ref<InstanceType<typeof UiPopover> | null>(null)
 const itemRefs = new Map<number, HTMLElement>()
 
 function setItemRef(index: number, el: HTMLElement | null) {
@@ -71,32 +75,47 @@ function setItemRef(index: number, el: HTMLElement | null) {
   else itemRefs.delete(index)
 }
 
-function select(opt: DropdownOption) {
-  if (opt.disabled || opt.key === undefined) return
-  emit('select', opt.key)
-  open.value = false
+function enabledItems() {
+  return Array.from(itemRefs.entries())
+    .sort(([a], [b]) => a - b)
+    .map(([, el]) => el as HTMLButtonElement)
+    .filter(el => !el.disabled)
 }
 
-// 上下键在菜单项之间移动焦点；菜单项本身是 button，Enter/Space 原生就能触发
+watch(open, async expanded => {
+  if (!expanded) return
+  await nextTick()
+  requestAnimationFrame(() => { if (open.value) enabledItems()[0]?.focus({ preventScroll: true }) })
+})
+
+function select(opt: DropdownOption) {
+  if (opt.disabled || opt.key === undefined) return
+  open.value = false
+  popover.value?.focusTrigger()
+  emit('select', opt.key)
+}
+
 function onKeydown(event: KeyboardEvent) {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  if (event.key === 'Tab') {
+    open.value = false
+    popover.value?.focusTrigger()
+    return
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
-  const items = Array.from(itemRefs.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([, el]) => el)
-    .filter(el => !(el as HTMLButtonElement).disabled)
+  const items = enabledItems()
   if (!items.length) return
 
-  const current = items.indexOf(document.activeElement as HTMLElement)
-  const step = event.key === 'ArrowDown' ? 1 : -1
-  const next = current === -1 ? (step > 0 ? 0 : items.length - 1) : (current + step + items.length) % items.length
-  items[next].focus()
+  const current = items.findIndex(item => item === document.activeElement)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+    : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+  items[next]?.focus()
 }
 </script>
 
 <style scoped>
 .ui-menu {
-  min-width: 176px;
+  min-width: min(174px, calc(100vw - 36px));
   display: grid;
   gap: 1px;
 }
@@ -106,9 +125,10 @@ function onKeydown(event: KeyboardEvent) {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  min-height: 32px;
+  padding: 5px 9px;
   border: 0;
-  border-radius: var(--r-xs);
+  border-radius: 5px;
   background: transparent;
   color: var(--ink-strong);
   font-size: var(--fn-sm);
@@ -134,7 +154,7 @@ function onKeydown(event: KeyboardEvent) {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
 }
 
 .ui-menu__item:hover .ui-menu__icon { color: currentColor; }
@@ -155,7 +175,7 @@ function onKeydown(event: KeyboardEvent) {
 
 .ui-menu__divider {
   height: 1px;
-  margin: 3px 0;
+  margin: 3px 4px;
   background: var(--line-faint);
 }
 </style>

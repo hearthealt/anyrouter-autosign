@@ -75,6 +75,7 @@ class FakeNewApi:
         self.jwt_expires_at = 0
         self.session_revoked = False
         self.refresh_challenged = False
+        self.already_signed = False
         self.valid_pat = "PAT-VALID"
         self.valid_session_cookie = "SESSION-VALID"
 
@@ -132,6 +133,8 @@ class FakeNewApi:
             auth = self._self(headers, cookies)
             if auth.status_code != 200:
                 return auth
+            if method == "POST" and self.already_signed:
+                return self._response(200, {"success": False, "message": "今日已签到"})
             data = {"quota_awarded": 100} if method == "POST" else {}
             return self._response(200, {"success": True, "data": data})
         return self._response(404, {"success": False, "message": f"unhandled {path}"})
@@ -614,6 +617,56 @@ def case_enable_refresh_challenged() -> None:
             restore()
 
 
+def case_blocked_early_refresh_with_valid_access() -> None:
+    print("\n[10] 提前续期被拦截，签到和健康检查以真实接口响应为准")
+    from app.api.accounts import check_account_health
+    from app.services.newapi_credentials import ACCESS_TOKEN_SKEW_SECONDS, AUTH_CODE_UPSTREAM_CHALLENGE
+
+    server = FakeNewApi()
+    server.refresh_challenged = True
+    server.already_signed = True
+    restore = install(server)
+    try:
+        with make_db() as db:
+            token = server._issue_jwt(ttl=ACCESS_TOKEN_SKEW_SECONDS // 2)
+            account = make_account(
+                db, auth_type="new_api_refresh",
+                auth_data=json.dumps({
+                    "refresh_token": server.valid_refresh,
+                    "access_token": token,
+                    "access_expires_at": server.jwt_expires_at,
+                }),
+            )
+
+            success, result = execute_sign_request(db, account)
+            check("复用未过期令牌，返回平台已签到", success and result.get("already_signed"), True)
+            check("提前续期只尝试一次", sum(r["path"] == "/api/user/auth/refresh" for r in server.requests), 1)
+            check(
+                "真实签到请求带有现有令牌",
+                [r.get("headers", {}).get("authorization") == f"Bearer {token}" for r in server.requests
+                 if r["path"] == "/api/user/checkin" and r["method"] == "POST"],
+                [True],
+            )
+            health = check_account_health(db, account)
+            check("返回有效用户信息，标为健康", health.health_status, "healthy")
+            check("续期失败没有覆盖保存的令牌", load_auth_data(account).get("access_token") == token, True)
+
+            server.session_revoked = True
+            health = check_account_health(db, account)
+            check("平台拒绝现有令牌时不能报健康", health.health_status, "unhealthy")
+
+            stored = load_auth_data(account)
+            stored["access_expires_at"] = int(time.time()) - 1
+            account.auth_data = json.dumps(stored)
+            db.commit()
+            server.requests.clear()
+            success, result = execute_sign_request(db, account)
+            check("现有令牌已过期且刷新失败，则签到失败", (success, result.get("code")), (False, AUTH_CODE_UPSTREAM_CHALLENGE))
+            check("没有可用令牌不发签到请求", [r["path"] for r in server.requests], ["/api/user/auth/refresh"])
+    finally:
+        restore()
+
+
 def main() -> int:
     print("=" * 68)
     print("new-api 双方案鉴权自检")
@@ -627,6 +680,7 @@ def main() -> int:
     case_api_payload_persists()
     case_backup_roundtrip()
     case_enable_refresh_challenged()
+    case_blocked_early_refresh_with_valid_access()
 
     print("\n" + "=" * 68)
     if _failures:

@@ -64,13 +64,13 @@ const showRef = computed(() => !!props.show)
 
 useFocusTrap(showRef, panel)
 useScrollLock(showRef)
-useEscapeKey(computed(() => showRef.value && props.closeOnEsc), close)
+useEscapeKey(showRef, () => { if (props.closeOnEsc) close() })
 
 watch(showRef, async on => {
   if (!on) return
   await nextTick()
   // 从右侧推入：x 正值配合 springIn 的反向插值
-  if (panel.value) springIn(panel.value, { x: 40, y: 0, opacity: 0.4 })
+  if (showRef.value && panel.value) springIn(panel.value, { x: 16, y: 0, opacity: 0.7 })
 })
 
 function close() { emit('update:show', false) }
@@ -84,8 +84,7 @@ function onMaskDown() { if (props.maskClosable) close() }
   z-index: var(--z-modal);
   display: flex;
   justify-content: flex-end;
-  background: color-mix(in srgb, var(--surface-inverse) 38%, transparent);
-  backdrop-filter: blur(5px);
+  background: rgb(10 19 36 / 46%);
 }
 
 .ui-drawer {
@@ -104,7 +103,7 @@ function onMaskDown() { if (props.maskClosable) close() }
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--s4);
-  padding: var(--s4) var(--s5);
+  padding: 11px 18px;
   border-bottom: 1px solid var(--line-faint);
 }
 
@@ -137,7 +136,8 @@ function onMaskDown() { if (props.maskClosable) close() }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--s5);
+  padding: 14px 18px;
+  overscroll-behavior: contain;
 }
 
 .ui-drawer__foot {
@@ -145,7 +145,7 @@ function onMaskDown() { if (props.maskClosable) close() }
   align-items: center;
   justify-content: flex-end;
   gap: var(--s2);
-  padding: var(--s3) var(--s5);
+  padding: 10px 18px;
   border-top: 1px solid var(--line-faint);
   background: var(--surface-inset);
 }

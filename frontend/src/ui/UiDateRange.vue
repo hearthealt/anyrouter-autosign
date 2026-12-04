@@ -2,8 +2,7 @@
   UiDateRange —— 替代 n-date-picker type="daterange"（SignLogs / Statistics / AuditLogs 三处）。
 
   值格式与 Naive 一致：[起始毫秒, 结束毫秒] | null。
-  起始归零到 00:00:00，结束推到 23:59:59，这样调用方直接 toISOString().split('T')[0]
-  取到的日期就是用户看到的那两天，不会因为时区偏移差一天。
+  取用户的本地日历日（00:00:00 至 23:59:59.999）。接口日期请用本地格式化，不要转成 UTC。
 
   双月并排 + 左侧快捷区间。范围内的日期用 signal 色淡底连成一条，
   端点实心 —— 一眼能看出选了多长一段。
@@ -15,26 +14,28 @@
     :class="[{ 'is-disabled': disabled }, rootAttrs.class]"
     :style="rootAttrs.style"
   >
-    <div
-      ref="anchor"
-      class="dr__field"
-      :class="`dr__field--${size}`"
-      role="button"
-      :tabindex="disabled ? -1 : 0"
-      :aria-expanded="open"
-      @click="toggle"
-      @keydown.enter.prevent="toggle"
-      @keydown.space.prevent="toggle"
-    >
-      <CalendarDays :size="13" class="dr__icon" />
-      <span v-if="value" class="dr__text tabular">{{ label }}</span>
-      <span v-else class="dr__placeholder">{{ placeholder }}</span>
+    <div ref="anchor" class="dr__field" :class="`dr__field--${size}`">
+      <button
+        type="button"
+        ref="triggerButton"
+        class="dr__trigger"
+        :disabled="disabled"
+        :aria-expanded="open"
+        aria-haspopup="dialog"
+        :aria-label="ariaLabel ? (value ? `${ariaLabel}：${label}` : ariaLabel) : undefined"
+        :title="value ? label : undefined"
+        @click="toggle"
+      >
+        <CalendarDays :size="14" class="dr__icon" aria-hidden="true" />
+        <span v-if="value" class="dr__text tabular">{{ label }}</span>
+        <span v-else class="dr__placeholder">{{ placeholder }}</span>
+      </button>
       <button
         v-if="clearable && value && !disabled"
         class="dr__clear"
         type="button"
         aria-label="清空日期"
-        @click.stop="clear"
+        @click="clear"
       >
         <X :size="12" />
       </button>
@@ -46,7 +47,10 @@
           v-if="open"
           ref="layer"
           class="dr__layer"
-          :style="{ top: `${position.top}px`, left: `${position.left}px` }"
+          role="dialog"
+          :aria-label="ariaLabel || placeholder"
+          @keydown="onLayerKeydown"
+          :style="{ top: `${position.top}px`, left: `${position.left}px`, maxHeight: position.maxHeight ? `${position.maxHeight}px` : undefined, visibility: positioned ? undefined : 'hidden' }"
         >
           <aside class="dr__presets">
             <button
@@ -63,16 +67,15 @@
               <UiButton size="tiny" quaternary aria-label="上一月" @click="shiftMonth(-1)">
                 <template #icon><ChevronLeft :size="14" /></template>
               </UiButton>
-              <span class="dr__nav-label tabular">
-                {{ viewYear }} 年 {{ viewMonth + 1 }} 月 — {{ nextView.year }} 年 {{ nextView.month + 1 }} 月
-              </span>
+              <span class="dr__nav-label tabular">{{ viewYear }} 年 {{ viewMonth + 1 }} 月</span>
+              <span class="dr__nav-label dr__next-month tabular">{{ nextView.year }} 年 {{ nextView.month + 1 }} 月</span>
               <UiButton size="tiny" quaternary aria-label="下一月" @click="shiftMonth(1)">
                 <template #icon><ChevronRight :size="14" /></template>
               </UiButton>
             </header>
 
             <div class="dr__grids">
-              <table v-for="(month, mi) in [{ year: viewYear, month: viewMonth }, nextView]" :key="mi" class="dr__grid">
+              <table v-for="(month, mi) in [{ year: viewYear, month: viewMonth }, nextView]" :key="mi" class="dr__grid" :class="{ 'dr__next-month': mi === 1 }" :aria-label="`${month.year} 年 ${month.month + 1} 月`">
                 <thead>
                   <tr>
                     <th v-for="d in WEEKDAYS" :key="d" class="dr__wd">{{ d }}</th>
@@ -91,6 +94,8 @@
                           'is-outside': day.getMonth() !== month.month,
                         }]"
                         type="button"
+                        :aria-label="fmt(day.getTime())"
+                        :aria-current="isToday(day) ? 'date' : undefined"
                         @click="pick(day)"
                         @mouseenter="hover = day.getTime()"
                       >{{ day.getDate() }}</button>
@@ -111,13 +116,14 @@ import { computed, nextTick, ref, useAttrs, watch } from 'vue'
 import { CalendarDays, ChevronLeft, ChevronRight, X } from 'lucide-vue-next'
 import UiButton from './UiButton.vue'
 import { useAnchoredLayer } from './useAnchoredLayer'
-import { useEscapeKey, useOutsidePointer } from './useOverlay'
+import { exitLayerOnTab, useEscapeKey, useOutsidePointer } from './useOverlay'
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
 
 const props = withDefaults(defineProps<{
   value?: [number, number] | null
   size?: 'tiny' | 'small' | 'medium'
+  ariaLabel?: string
   placeholder?: string
   clearable?: boolean
   disabled?: boolean
@@ -134,23 +140,33 @@ const attrs = useAttrs()
 const rootAttrs = computed(() => ({ class: attrs.class, style: attrs.style as import('vue').StyleValue }))
 
 const anchor = ref<HTMLElement | null>(null)
+const triggerButton = ref<HTMLButtonElement | null>(null)
 const layer = ref<HTMLElement | null>(null)
 const open = ref(false)
 /** 只选了起点、等待第二次点击时的悬停预览 */
 const pendingStart = ref<number | null>(null)
 const hover = ref<number | null>(null)
 
-const today = startOfDay(new Date())
-const viewYear = ref(today.getFullYear())
-const viewMonth = ref(today.getMonth())
+const today = ref(startOfDay(new Date()))
+const viewYear = ref(today.value.getFullYear())
+const viewMonth = ref(today.value.getMonth())
 
-const { position, track, untrack, update } = useAnchoredLayer(anchor, layer, {
+const { position, positioned, track, untrack, update } = useAnchoredLayer(anchor, layer, {
   placement: 'bottom-start',
-  offset: 5,
+  offset: 6,
+  limitHeight: true,
 })
 
-useEscapeKey(open, close)
-useOutsidePointer(open, [anchor, layer], close)
+useEscapeKey(open, () => close(true))
+useOutsidePointer(open, [anchor, layer], () => close())
+
+watch([positioned, open], ([ready, expanded]) => {
+  if (ready && expanded) layer.value?.querySelector<HTMLElement>('.dr__preset')?.focus({ preventScroll: true })
+}, { flush: 'post' })
+
+function onLayerKeydown(event: KeyboardEvent) {
+  if (layer.value) exitLayerOnTab(event, layer.value, () => close(true))
+}
 
 /* ── 日期工具 */
 
@@ -173,7 +189,11 @@ function fmt(ms: number): string {
   return `${d.getFullYear()}-${m}-${day}`
 }
 
-const label = computed(() => (props.value ? `${fmt(props.value[0])} → ${fmt(props.value[1])}` : ''))
+const label = computed(() => {
+  if (!props.value) return ''
+  const [start, end] = props.value.map(fmt)
+  return start === end ? start : `${start} – ${end}`
+})
 
 const nextView = computed(() => {
   const month = viewMonth.value + 1
@@ -231,7 +251,7 @@ function isInside(day: Date) {
 }
 
 function isToday(day: Date) {
-  return startOfDay(day).getTime() === today.getTime()
+  return startOfDay(day).getTime() === today.value.getTime()
 }
 
 /* ── 交互 */
@@ -249,7 +269,7 @@ function pick(day: Date) {
   emit('update:value', [from, endOfDayMs(new Date(to))])
   pendingStart.value = null
   hover.value = null
-  close()
+  close(true)
 }
 
 interface Preset { label: string; days: number }
@@ -268,7 +288,7 @@ function applyPreset(preset: Preset) {
   start.setDate(start.getDate() - preset.days)
   emit('update:value', [start.getTime(), endOfDayMs(end)])
   pendingStart.value = null
-  close()
+  close(true)
 }
 
 function shiftMonth(delta: number) {
@@ -280,31 +300,31 @@ function shiftMonth(delta: number) {
 
 function clear() {
   emit('update:value', null)
-  pendingStart.value = null
+  if (open.value) close(true)
+  else triggerButton.value?.focus({ preventScroll: true })
 }
 
 async function openLayer() {
   if (props.disabled) return
+  positioned.value = false
   open.value = true
   pendingStart.value = null
   hover.value = null
-  // 打开时把视图对到已选区间的起始月，而不是永远停在当月
-  if (props.value) {
-    const d = new Date(props.value[0])
-    viewYear.value = d.getFullYear()
-    viewMonth.value = d.getMonth()
-  }
+  today.value = startOfDay(new Date())
+  const start = props.value ? new Date(props.value[0]) : today.value
+  viewYear.value = start.getFullYear()
+  viewMonth.value = start.getMonth()
   await nextTick()
-  track()
-  update()
+  if (open.value) track()
 }
 
-function close() {
+function close(restoreFocus = false) {
   if (!open.value) return
   open.value = false
   pendingStart.value = null
   hover.value = null
   untrack()
+  if (restoreFocus) triggerButton.value?.focus({ preventScroll: true })
 }
 
 function toggle() {
@@ -315,104 +335,57 @@ watch(() => props.value, () => { if (open.value) update() })
 </script>
 
 <style scoped>
-.dr { position: relative; }
-
+.dr { position: relative; min-width: 0; }
 .dr__field {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--surface-inset);
   color: var(--ink-max);
-  cursor: pointer;
   white-space: nowrap;
-  transition: border-color 0.14s ease;
 }
-
-.dr__field:hover { border-color: var(--line-strong); }
-.dr.is-disabled .dr__field { opacity: 0.5; cursor: not-allowed; }
-
-.dr__field--tiny { height: 24px; padding: 0 6px; font-size: var(--fn-xs); }
-.dr__field--small { height: 30px; padding: 0 8px; font-size: var(--fn-sm); }
-.dr__field--medium { height: 34px; padding: 0 10px; font-size: var(--fn-md); }
-
-.dr__icon { flex-shrink: 0; color: var(--ink-faint); }
+.dr:not(.is-disabled) .dr__field:hover { border-color: var(--line-strong); }
+.dr__field:focus-within { border-color: var(--signal-deep); }
+.dr.is-disabled .dr__field { opacity: .5; }
+.dr__field--tiny { min-height: 24px; font-size: var(--fn-xs); }
+.dr__field--small { min-height: 30px; font-size: var(--fn-sm); }
+.dr__field--medium { min-height: 34px; font-size: var(--fn-md); }
+.dr__trigger { display: flex; align-items: center; flex: 1; align-self: stretch; gap: 7px; min-width: 0; padding: 0 8px; border: 0; border-radius: inherit; background: transparent; text-align: left; }
+.dr__trigger:disabled { cursor: not-allowed; }
+.dr__icon { flex: none; color: var(--ink-muted); }
+.dr__text, .dr__placeholder { overflow: hidden; text-overflow: ellipsis; }
 .dr__placeholder { color: var(--ink-ghost); }
-
-.dr__clear {
-  display: inline-flex;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ink-faint);
-}
-
-.dr__clear:hover { color: var(--ink-max); }
-
-/* ── 浮层 */
+.dr__clear { display: grid; flex: none; place-items: center; width: 22px; height: 23px; margin-right: 3px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink-muted); }
+.dr__clear:hover { color: var(--ink-max); background: var(--surface-hover); }
 
 .dr__layer {
   position: fixed;
   z-index: var(--z-layer);
   display: flex;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 20px);
+  overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--line);
-  border-radius: var(--r-md);
+  border-radius: 10px;
   background: var(--surface-overlay);
-  box-shadow: var(--lift-4);
-  overflow: hidden;
+  box-shadow: var(--lift-3);
 }
+.dr__presets { display: flex; flex: none; flex-direction: column; gap: 2px; padding: 9px 6px; border-right: 1px solid var(--line-faint); background: var(--surface-inset); }
+.dr__preset { min-height: 29px; padding: 3px 9px; border: 0; border-radius: 5px; background: transparent; color: var(--ink); font-size: var(--fn-sm); text-align: left; white-space: nowrap; }
+.dr__preset:hover { background: var(--signal-wash); color: var(--signal-deep); }
+.dr__cals { flex: 1; min-width: 0; padding: 8px 10px 10px; }
+.dr__nav { display: grid; grid-template-columns: auto 1fr 1fr auto; align-items: center; text-align: center; margin-bottom: 5px; }
+.dr__nav-label { color: var(--ink-strong); font-size: var(--fn-sm); font-weight: var(--weight-semibold); white-space: nowrap; }
+.dr__grids { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
-.dr__presets {
-  display: grid;
-  align-content: start;
-  gap: 1px;
-  padding: var(--s2);
-  border-right: 1px solid var(--line-faint);
-  background: var(--surface-inset);
-}
-
-.dr__preset {
-  padding: 5px 10px;
-  border: 0;
-  border-radius: var(--r-xs);
-  background: transparent;
-  color: var(--ink);
-  font-size: var(--fn-xs);
-  text-align: left;
-  white-space: nowrap;
-}
-
-.dr__preset:hover {
-  background: var(--signal-wash);
-  color: var(--signal-deep);
-}
-
-.dr__cals { padding: var(--s3); }
-
-.dr__nav {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2);
-  margin-bottom: var(--s2);
-}
-
-.dr__nav-label {
-  color: var(--ink-strong);
-  font-size: var(--fn-xs);
-  font-weight: var(--weight-semibold);
-}
-
-.dr__grids {
-  display: flex;
-  gap: var(--s5);
-}
-
-.dr__grid { border-collapse: collapse; }
+.dr__grid { width: 100%; table-layout: fixed; border-collapse: collapse; }
 
 .dr__wd {
-  width: 30px;
   padding-bottom: 4px;
   color: var(--ink-faint);
   font-size: var(--fn-2xs);
@@ -423,7 +396,8 @@ watch(() => props.value, () => { if (open.value) update() })
 
 .dr__day {
   position: relative;
-  width: 30px;
+  width: 100%;
+  min-width: 0;
   height: 27px;
   border: 0;
   background: transparent;
@@ -478,11 +452,16 @@ watch(() => props.value, () => { if (open.value) update() })
 .ui-layer-enter-from,
 .ui-layer-leave-to {
   opacity: 0;
-  transform: translateY(-4px) scale(0.98);
+  transform: translateY(2px);
 }
 
-@media (max-width: 720px) {
-  .dr__grids { flex-direction: column; gap: var(--s3); }
-  .dr__presets { display: none; }
+@media (min-width: 571px) { .dr__grid { min-width: 186px; } }
+@media (max-width: 570px) {
+  .dr__layer { flex-direction: column; width: min(330px, calc(100vw - 24px)); }
+  .dr__presets { flex-direction: row; flex-wrap: wrap; gap: 3px; padding: 5px 8px; border-right: 0; border-bottom: 1px solid var(--line-faint); }
+  .dr__nav { grid-template-columns: auto 1fr auto; }
+  .dr__grids { grid-template-columns: minmax(0, 1fr); }
+  .dr__next-month { display: none; }
 }
+@media (prefers-reduced-motion: reduce) { .ui-layer-enter-active, .ui-layer-leave-active { transition: none; } }
 </style>

@@ -1,161 +1,148 @@
 <template>
-  <div class="accounts-page">
-    <section class="page-toolbar accounts-toolbar" aria-label="账号操作">
-      <div class="page-toolbar__summary">
-        <span class="page-toolbar__label"><Activity :size="15" /> 账号池</span>
-        <div class="filter-meta page-toolbar__meta">
-          <span>健康度 <strong>{{ healthRatio }}%</strong></span>
-          <span class="success">正常 <strong>{{ normalCount }}</strong></span>
-          <span class="error">异常 <strong>{{ unhealthyCount }}</strong></span>
-          <span>禁用 <strong>{{ disabledCount }}</strong></span>
+  <div class="accounts-page list-page">
+    <header class="work-heading">
+      <h1>账号管理</h1>
+      <div class="work-actions">
+        <UiButton :loading="loading" aria-label="刷新账号" title="刷新账号" @click="handleRefresh">
+          <template #icon><RefreshCw :size="15" /></template>
+        </UiButton>
+        <UiButton :loading="batchChecking" @click="handleBatchHealthCheck">
+          <template #icon><Activity :size="15" /></template>批量检查
+        </UiButton>
+        <UiButton :loading="batchSigning" @click="handleBatchSign">
+          <template #icon><Zap :size="15" /></template>一键签到
+        </UiButton>
+        <UiButton @click="showBatchImportModal = true">
+          <template #icon><Upload :size="15" /></template>批量导入
+        </UiButton>
+        <UiButton type="primary" @click="showAddModal">
+          <template #icon><Plus :size="15" /></template>添加账号
+        </UiButton>
+      </div>
+    </header>
+
+    <section class="work-panel accounts-card" aria-label="账号列表">
+      <div class="list-toolbar accounts-toolbar">
+        <div class="status-filters" role="group" aria-label="账号状态">
+          <button
+            v-for="pill in quickStatusPills"
+            :key="pill.key"
+            type="button"
+            class="status-filter"
+            :aria-pressed="selectedStatus === pill.value"
+            @click="setStatusFilter(pill.value)"
+          >
+            <i v-if="pill.value" class="status-filter__dot" :class="`is-${pill.tone}`" aria-hidden="true" />
+            {{ pill.label }} <span class="status-filter__count">{{ pill.count }}</span>
+          </button>
+        </div>
+        <div class="list-filters" role="group" aria-label="筛选账号">
+          <UiInput
+            v-model:value="searchKeyword"
+            size="small"
+            clearable
+            placeholder="搜索账号、平台或 ID"
+            aria-label="搜索账号、平台或用户 ID"
+            class="list-filter list-filter--search"
+          >
+            <template #prefix><Search :size="14" /></template>
+          </UiInput>
+          <UiSelect
+            v-model:value="selectedPlatformId"
+            :options="platformOptions"
+            size="small"
+            clearable
+            filterable
+            placeholder="全部平台"
+            aria-label="按平台筛选"
+            class="list-filter"
+          />
+          <UiSelect
+            v-model:value="selectedGroupId"
+            :options="groupOptions"
+            size="small"
+            clearable
+            filterable
+            placeholder="全部分组"
+            aria-label="按分组筛选"
+            class="list-filter"
+          />
+          <UiButton v-if="hasActiveFilters" size="small" quaternary class="list-clear" @click="resetFilters">清除筛选</UiButton>
         </div>
       </div>
-      <div class="page-toolbar__actions">
-        <UiButton size="small" :loading="loading" @click="handleRefresh">
-          <template #icon><RefreshCw :size="14" /></template>
-          刷新节点
-        </UiButton>
-        <UiButton size="small" :loading="batchChecking" @click="handleBatchHealthCheck">
-          <template #icon><Activity :size="14" /></template>
-          批量检查
-        </UiButton>
-        <UiButton size="small" :loading="batchSigning" @click="handleBatchSign">
-          <template #icon><Zap :size="14" /></template>
-          一键签到
-        </UiButton>
-        <UiButton size="small" @click="showBatchImportModal = true">
-          <template #icon><Plus :size="14" /></template>
-          批量导入
-        </UiButton>
-        <UiButton size="small" type="primary" @click="showAddModal">
-          <template #icon><Plus :size="14" /></template>
-          添加账号
-        </UiButton>
-      </div>
-    </section>
 
-    <section class="accounts-console control-strip">
-      <div class="console-topline">
-        <div>
-          <span class="console-code mono">FILTER MATRIX / 02—A</span>
-          <strong>节点筛选与状态切片</strong>
+      <div v-if="selectedAccounts.length > 0" class="bulk-bar">
+        <div class="bulk-bar-info">
+          已选择 <strong>{{ selectedAccounts.length }}</strong> 个账号
         </div>
-        <span class="console-live"><span></span> {{ pagination.itemCount }} NODES INDEXED</span>
+        <div class="bulk-bar-actions">
+          <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'sign'" @click="handleSelectedSign">
+            批量签到
+          </UiButton>
+          <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'health'" @click="handleSelectedHealthCheck">
+            健康检查
+          </UiButton>
+          <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'enable'" @click="handleBulkToggleActive(true)">
+            启用
+          </UiButton>
+          <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'disable'" @click="handleBulkToggleActive(false)">
+            禁用
+          </UiButton>
+          <UiSelect
+            v-model:value="bulkTargetPlatformId"
+            :options="platformOptions"
+            size="small"
+            placeholder="迁移平台"
+            class="bulk-select"
+            :disabled="bulkDisabled"
+          />
+          <UiButton size="small" :disabled="bulkDisabled || !bulkTargetPlatformId" :loading="bulkLoading === 'platform'" @click="handleBulkMovePlatform">
+            应用平台
+          </UiButton>
+          <UiSelect
+            v-model:value="bulkTargetGroupId"
+            :options="groupOptions"
+            size="small"
+            clearable
+            placeholder="加入分组"
+            class="bulk-select"
+            :disabled="bulkDisabled"
+          />
+          <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'group'" @click="handleBulkAssignGroup">
+            应用分组
+          </UiButton>
+          <UiConfirm
+            positive-text="删除"
+            negative-text="取消"
+            @positive-click="handleBulkDelete"
+          >
+            <template #trigger>
+              <UiButton size="small" type="error" ghost :disabled="bulkDisabled" :loading="bulkLoading === 'delete'">
+                批量删除
+              </UiButton>
+            </template>
+            确定删除选中的 {{ selectedAccounts.length }} 个账号？
+          </UiConfirm>
+          <UiButton size="small" quaternary :disabled="bulkDisabled" @click="clearSelection">
+            清空选择
+          </UiButton>
+        </div>
       </div>
-      <div class="filter-strip accounts-filter">
-        <UiInput
-          v-model:value="searchKeyword"
-          size="small"
-          clearable
-          placeholder="搜索用户名、平台或 User ID"
-          class="filter-search search-input"
-        >
-          <template #prefix><Search :size="14" /></template>
-        </UiInput>
 
-        <UiSelect
-          v-model:value="selectedPlatformId"
-          :options="platformOptions"
-          size="small"
-          clearable
-          placeholder="全部平台"
-          class="filter-field filter-item"
-        />
-
-        <UiSelect
-          v-model:value="selectedGroupId"
-          :options="groupOptions"
-          size="small"
-          clearable
-          placeholder="全部分组"
-          class="filter-field filter-item"
-        />
-
-        <UiButton v-if="hasActiveFilters" size="small" quaternary @click="resetFilters">重置</UiButton>
+      <div v-if="listError && !loading" class="empty-state" role="status">
+        <div class="empty-title">{{ listError }}</div>
+        <UiButton size="small" @click="loadData(failedPage)">重试</UiButton>
       </div>
-
-      <div class="status-tabs" role="group" aria-label="账号状态筛选">
-        <button
-          v-for="pill in quickStatusPills"
-          :key="pill.key"
-          class="status-tab"
-          :class="{ active: (pill.value === null && selectedStatus === null) || selectedStatus === pill.value }"
-          :aria-pressed="(pill.value === null && selectedStatus === null) || selectedStatus === pill.value"
-          @click="setStatusFilter(pill.value)"
-        >
-          <span v-if="pill.value" class="status-dot" :class="pill.tone" aria-hidden="true"></span>
-          {{ pill.label }} <b>{{ pill.count }}</b>
-        </button>
-      </div>
-    </section>
-    <div v-if="selectedAccounts.length > 0" class="bulk-bar">
-      <div class="bulk-bar-info">
-        已选择 <strong>{{ selectedAccounts.length }}</strong> 个账号
-      </div>
-      <div class="bulk-bar-actions">
-        <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'sign'" @click="handleSelectedSign">
-          批量签到
-        </UiButton>
-        <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'health'" @click="handleSelectedHealthCheck">
-          健康检查
-        </UiButton>
-        <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'enable'" @click="handleBulkToggleActive(true)">
-          启用
-        </UiButton>
-        <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'disable'" @click="handleBulkToggleActive(false)">
-          禁用
-        </UiButton>
-        <UiSelect
-          v-model:value="bulkTargetPlatformId"
-          :options="platformOptions"
-          size="small"
-          placeholder="迁移平台"
-          class="bulk-select"
-          :disabled="bulkDisabled"
-        />
-        <UiButton size="small" :disabled="bulkDisabled || !bulkTargetPlatformId" :loading="bulkLoading === 'platform'" @click="handleBulkMovePlatform">
-          应用平台
-        </UiButton>
-        <UiSelect
-          v-model:value="bulkTargetGroupId"
-          :options="groupOptions"
-          size="small"
-          clearable
-          placeholder="加入分组"
-          class="bulk-select"
-          :disabled="bulkDisabled"
-        />
-        <UiButton size="small" :disabled="bulkDisabled" :loading="bulkLoading === 'group'" @click="handleBulkAssignGroup">
-          应用分组
-        </UiButton>
-        <UiConfirm
-          positive-text="删除"
-          negative-text="取消"
-          @positive-click="handleBulkDelete"
-        >
-          <template #trigger>
-            <UiButton size="small" type="error" ghost :disabled="bulkDisabled" :loading="bulkLoading === 'delete'">
-              批量删除
-            </UiButton>
-          </template>
-          确定删除选中的 {{ selectedAccounts.length }} 个账号？
-        </UiConfirm>
-        <UiButton size="small" quaternary :disabled="bulkDisabled" @click="clearSelection">
-          清空选择
-        </UiButton>
-      </div>
-    </div>
-
-    <div class="accounts-card">
-      <div v-if="initialLoading" class="loading-state" aria-busy="true" aria-label="正在加载账号">
-        <UiLoading size="small" />
-        <div class="loading-text">正在加载账号...</div>
+      <div v-else-if="initialLoading || (loading && !accounts.length)" class="loading-state" role="status">
+        <UiSpinner :size="16" aria-hidden="true" />
+        <div class="loading-text">正在加载账号</div>
       </div>
 
       <div v-else-if="loading || accounts.length > 0" class="table-wrap">
         <DataGrid
           :columns="columns"
           :data="accounts"
+          :compact="{ title: 'username', preview: ['health', 'quota'], actions: 'actions' }"
           :row-key="getAccountRowKey"
           :checked-row-keys="checkedRowKeys"
           :loading="loading"
@@ -163,7 +150,7 @@
           :single-line="false"
           :remote="true"
           size="small"
-          :scroll-x="1200"
+          :scroll-x="940"
           :row-class-name="getRowClassName"
           @update:checked-row-keys="handleCheckedRowKeysChange"
           @update:sorter="handleSorterChange"
@@ -173,37 +160,42 @@
       <div v-else-if="!loading" class="empty-state">
         <Users :size="32" />
         <div class="empty-title">{{ hasActiveFilters ? '没有匹配的账号' : '还没有账号' }}</div>
-        <div class="empty-desc">
-          {{ hasActiveFilters ? '当前筛选条件下没有结果，试试清空筛选或更换关键词。' : '先去平台页确认配置，再添加账号或批量导入，避免后续校验失败。' }}
-        </div>
         <div class="empty-actions">
-          <UiButton v-if="!hasActiveFilters" size="small" @click="router.push('/platforms')">
-            去平台页检查配置
-          </UiButton>
-          <UiButton size="small" @click="showBatchImportModal = true">
-            <template #icon><Plus :size="14" /></template>
-            批量导入
-          </UiButton>
-          <UiButton size="small" type="primary" @click="showAddModal">
+          <UiButton v-if="hasActiveFilters" size="small" @click="resetFilters">清除筛选</UiButton>
+          <UiButton v-else size="small" type="primary" @click="showAddModal">
             <template #icon><Plus :size="14" /></template>
             添加账号
           </UiButton>
         </div>
       </div>
 
-      <div v-if="pagination.itemCount > 0" class="pagination-wrap">
+      <div v-if="pagination.itemCount > 0 && !listError" class="pagination-wrap">
+        <span class="list-summary">{{ hasActiveFilters ? `匹配 ${pagination.itemCount} 个账号` : `共 ${pagination.itemCount} 个账号` }}</span>
         <UiPagination
           v-model:page="pagination.page"
           v-model:page-size="pagination.pageSize"
           :item-count="pagination.itemCount"
           :page-sizes="pagination.pageSizes"
-          show-size-picker
-          size="small"
+          :show-total="false"
+          :disabled="loading"
           @update:page="handlePageChange"
           @update:page-size="handlePageSizeChange"
         />
       </div>
-    </div>
+    </section>
+
+    <UiModal
+      :show="accountToDelete !== null"
+      preset="dialog"
+      size="sm"
+      title="删除账号"
+      :content="`确定删除账号「${accountToDelete?.username || '未命名账号'}」？`"
+      positive-text="删除"
+      negative-text="取消"
+      positive-tone="error"
+      @update:show="value => { if (!value) accountToDelete = null }"
+      @positive-click="confirmDeleteAccount"
+    />
 
     <AccountModal
       ref="accountModalRef"
@@ -237,13 +229,14 @@
 
 <script setup lang="ts">
 import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { DataGrid, UiButton, UiConfirm, UiInput, UiLoading, UiPagination, UiSelect, UiSwitch, UiTooltip, type GridColumns, type GridSortState, type SortOrder } from '../ui'
-import { Activity, AlertCircle, FileText, Plus, RefreshCw, Search, Users, Zap } from 'lucide-vue-next'
+import { RouterLink, useRouter } from 'vue-router'
+import { DataGrid, UiButton, UiConfirm, UiDropdown, UiInput, UiModal, UiPagination, UiSelect, UiSpinner, UiSwitch, UiTooltip, type GridColumns, type GridSortState, type SortOrder } from '../ui'
+import { Activity, AlertCircle, Ellipsis, FileText, KeyRound, Pencil, Plus, RefreshCw, Search, Trash2, Upload, Users, Zap } from 'lucide-vue-next'
 import { AccountModal, BatchImportModal, ExternalLink, TokensModal } from '../components'
 import { accountApi, groupsApi, notifyApi, platformApi, settingsApi, signApi } from '../api'
 import { useEventStream, useFormat, useViewRefresh } from '../composables'
-import type { Account, AccountAuthType, AccountGroup, AccountProxyMode, ApiToken, CreateTokenParams, Platform, SelectOption } from '../types'
+import type { Account, AccountGroup, ApiToken, CreateTokenParams, Platform, SelectOption } from '../types'
+import { buildAccountUpdate, type AccountFormSubmit } from '../utils/accountEdit'
 import { getAccountStatus } from '../utils'
 
 type StatusFilter = 'normal' | 'unhealthy' | 'disabled'
@@ -270,6 +263,7 @@ const checkedRowKeys = ref<number[]>([])
 const bulkLoading = ref<'sign' | 'health' | 'enable' | 'disable' | 'platform' | 'group' | 'delete' | null>(null)
 const bulkTargetPlatformId = ref<number | null>(null)
 const bulkTargetGroupId = ref<number | null>(null)
+const accountToDelete = ref<Account | null>(null)
 const showAccountModal = ref(false)
 const showBatchImportModal = ref(false)
 const editingAccount = ref<Account | null>(null)
@@ -302,12 +296,13 @@ const sortState = ref<{ columnKey: SortKey | null; order: SortOrder }>({
 })
 let eventRefreshTimer: number | null = null
 let searchDebounceTimer: number | null = null
+let listRequest = 0
+let failedPage = 1
+const listError = ref('')
 
-const activeCount = computed(() => listSummary.value.active_count)
 const normalCount = computed(() => listSummary.value.normal_count || listSummary.value.healthy_count)
 const unhealthyCount = computed(() => listSummary.value.unhealthy_count)
 const disabledCount = computed(() => listSummary.value.disabled_count)
-const healthRatio = computed(() => (activeCount.value > 0 ? Math.round((normalCount.value / activeCount.value) * 100) : 0))
 
 const platformOptions = computed<SelectOption<number>[]>(() =>
   platforms.value.map(platform => ({ label: platform.name, value: platform.id }))
@@ -318,7 +313,7 @@ const groupOptions = computed<SelectOption<number>[]>(() =>
 const selectedAccounts = computed(() =>
   accounts.value.filter(account => checkedRowKeys.value.includes(account.id))
 )
-const bulkDisabled = computed(() => !!bulkLoading.value)
+const bulkDisabled = computed(() => !!bulkLoading.value || loading.value || !!listError.value)
 const quotaWarningValue = computed(() => quotaWarningThreshold.value * 500000)
 const hasActiveFilters = computed(() =>
   !!searchKeyword.value.trim() ||
@@ -421,7 +416,8 @@ const handleSign = async (account: Account) => {
   signingId.value = account.id
   try {
     const res: any = await signApi.sign(account.id)
-    window.$notify(res.data?.message || '签到成功', 'success', { route: `/account/${account.id}` })
+    const failed = res.data?.status === 'failed'
+    window.$notify(res.data?.message || (failed ? '签到失败' : '签到成功'), failed ? 'error' : 'success', { route: `/account/${account.id}` })
     await loadData()
   } catch (e: any) {
     window.$notify(e.message || '签到失败', 'error', { route: `/account/${account.id}` })
@@ -573,96 +569,20 @@ const handleEditToken = async (tokenId: number, data: CreateTokenParams, done?: 
   }
 }
 
-const handleAccountSubmit = async (data: {
-  user_id: string
-  external_user_id: string
-  username: string
-  display_name: string
-  session_cookie: string
-  login_username: string
-  login_password: string
-  auth_type: AccountAuthType
-  auth_data?: Record<string, any>
-  clear_auth_data: boolean
-  note: string
-  proxy_mode: AccountProxyMode
-  proxy_url: string
-  clear_login_credentials: boolean
-  is_active?: boolean
-  platform_id: number | null
-  group_id: number | null
-  notify_channel_ids: number[]
-}) => {
+const handleAccountSubmit = async (data: AccountFormSubmit) => {
   try {
-    const targetPlatform = platforms.value.find(platform => platform.id === data.platform_id)
-    const isHttpTarget = targetPlatform?.adapter_type === 'http'
-
     if (editingAccount.value) {
-      const updateData: any = { is_active: data.is_active }
-      const platformChanged = data.platform_id !== editingAccount.value.platform?.id
-      if (data.platform_id) updateData.platform_id = data.platform_id
-
-      if (isHttpTarget) {
-        const externalUserId = data.external_user_id.trim()
-        if (platformChanged || externalUserId !== (editingAccount.value.external_user_id || '')) {
-          updateData.external_user_id = externalUserId
-        }
-        if (data.username.trim() !== (editingAccount.value.username || '')) {
-          updateData.username = data.username.trim()
-        }
-        if (data.display_name.trim() !== (editingAccount.value.display_name || '')) {
-          updateData.display_name = data.display_name.trim()
-        }
-        updateData.auth_type = data.clear_auth_data ? 'none' : data.auth_type
-        if (data.auth_data) updateData.auth_data = data.auth_data
-        if (data.clear_auth_data) updateData.clear_auth_data = true
-        if (data.clear_login_credentials) updateData.clear_login_credentials = true
-      } else {
-        if (data.user_id.trim()) updateData.user_id = data.user_id.trim()
-        if (data.session_cookie.trim()) updateData.session_cookie = data.session_cookie.trim()
-        // 令牌凭证：切到 PAT / refresh 时下发 auth_type + auth_data；
-        // 切回账号密码时下发 clear_auth_data 把旧令牌清掉
-        const usesToken = data.auth_type === 'bearer' || data.auth_type === 'new_api_refresh'
-        if (data.clear_auth_data) {
-          updateData.clear_auth_data = true
-        } else if (usesToken) {
-          updateData.auth_type = data.auth_type
-          if (data.auth_data) updateData.auth_data = data.auth_data
-        }
-        if (data.clear_login_credentials) {
-          updateData.clear_login_credentials = true
-        } else {
-          const previousLoginUsername = editingAccount.value.login_username?.trim() || ''
-          const currentLoginUsername = data.login_username.trim()
-          if (currentLoginUsername && currentLoginUsername !== previousLoginUsername) {
-            updateData.login_username = currentLoginUsername
-          }
-          if (data.login_password) updateData.login_password = data.login_password
-        }
+      const account = editingAccount.value
+      const updateData = buildAccountUpdate(account, data)
+      if (Object.keys(updateData).length > 0) await accountApi.update(account.id, updateData)
+      if (data.notify_changed) {
+        await notifyApi.updateAccountNotify(account.id, {
+          channels: data.notify_channel_ids.map(id => ({ channel_id: id, is_enabled: true, notify_config: {} }))
+        })
       }
-
-      if (data.note.trim() !== (editingAccount.value.note || '')) updateData.note = data.note.trim()
-      if (data.group_id !== editingAccount.value.group_id) updateData.group_id = data.group_id || 0
-
-      const previousProxyMode = editingAccount.value.proxy_mode || 'direct'
-      if (data.proxy_mode !== previousProxyMode) updateData.proxy_mode = data.proxy_mode
-      if (data.proxy_mode === 'custom' && data.proxy_url.trim()) {
-        updateData.proxy_mode = 'custom'
-        updateData.proxy_url = data.proxy_url.trim()
-      } else if (data.proxy_mode !== 'custom' && previousProxyMode === 'custom') {
-        updateData.proxy_url = ''
-      }
-
-      await accountApi.update(editingAccount.value.id, updateData)
-      await notifyApi.updateAccountNotify(editingAccount.value.id, {
-        channels: data.notify_channel_ids.map((id: number) => ({
-          channel_id: id,
-          is_enabled: true,
-          notify_config: {}
-        }))
-      })
       window.$notify('账号更新成功', 'success')
     } else {
+      const isHttpTarget = data.adapter_type === 'http'
       const payload: any = {
         note: data.note.trim() || undefined,
         proxy_mode: data.proxy_mode,
@@ -880,7 +800,9 @@ const loadMeta = async () => {
 }
 
 const loadData = async (page = pagination.value.page) => {
+  const request = ++listRequest
   loading.value = true
+  listError.value = ''
   try {
     const params: {
       page: number
@@ -915,17 +837,18 @@ const loadData = async (page = pagination.value.page) => {
     }
 
     const res: any = await accountApi.getList(params)
+    if (request !== listRequest) return
     const responseData = res.data || {}
     const total = responseData.total || 0
-    const totalPages = total > 0 ? Math.ceil(total / pagination.value.pageSize) : 0
+    const totalPages = Math.max(1, Math.ceil(total / params.size))
 
-    if (totalPages > 0 && page > totalPages) {
+    if (total && page > totalPages) {
       await loadData(totalPages)
       return
     }
 
     accounts.value = responseData.items || []
-    pagination.value.page = page
+    pagination.value.page = Math.min(page, totalPages)
     pagination.value.itemCount = total
     listSummary.value = responseData.summary || {
       total: total,
@@ -937,9 +860,12 @@ const loadData = async (page = pagination.value.page) => {
       pending_count: 0
     }
   } catch (e: any) {
-    window.$notify(e.message || '加载账号数据失败', 'error')
+    if (request === listRequest) {
+      failedPage = page
+      listError.value = e instanceof Error ? e.message || '加载账号数据失败' : '加载账号数据失败'
+    }
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
@@ -976,24 +902,30 @@ const handleSorterChange = (sorter: GridSortState | GridSortState[] | null) => {
   void loadData(1)
 }
 
+const confirmDeleteAccount = () => {
+  const account = accountToDelete.value
+  if (account) void handleDeleteAccount(account)
+  accountToDelete.value = null
+}
+
 const columns = computed<GridColumns<Account>>(() => [
   {
     type: 'selection',
-    width: 44,
+    width: 38,
   },
   {
     title: '账号',
     key: 'username',
-    width: 200,
+    width: 172,
     ellipsis: { tooltip: true },
     sorter: 'default',
     sortOrder: getSortOrder('username'),
     render: account =>
       h('div', { class: 'account-cell' }, [
-        h('div', { class: 'account-avatar-mini', onClick: () => openAccountDetail(account) }, (account.username || 'U')[0].toUpperCase()),
+        h('span', { class: 'account-avatar-mini', 'aria-hidden': 'true' }, (account.username || 'U')[0].toUpperCase()),
         h('div', { class: 'account-info' }, [
           h('div', { class: 'account-name-row' }, [
-            h('div', { class: 'account-name', onClick: () => openAccountDetail(account) }, account.username || '-'),
+            h(RouterLink, { class: 'account-name', to: `/account/${account.id}`, title: account.username }, { default: () => account.username || '未命名账号' }),
             account.note
               ? h(
                   UiTooltip,
@@ -1015,20 +947,19 @@ const columns = computed<GridColumns<Account>>(() => [
   {
     title: '平台',
     key: 'platform',
-    width: 210,
+    width: 148,
     ellipsis: { tooltip: true },
     sorter: 'default',
     sortOrder: getSortOrder('platform'),
     render: account => h(ExternalLink, {
       href: getPlatformUrl(account),
-      label: getPlatformUrl(account) || getPlatformName(account),
-      mono: true
+      label: getPlatformName(account)
     })
   },
   {
     title: '分组',
     key: 'group',
-    width: 100,
+    width: 88,
     ellipsis: { tooltip: true },
     sorter: 'default',
     sortOrder: getSortOrder('group'),
@@ -1042,7 +973,7 @@ const columns = computed<GridColumns<Account>>(() => [
   {
     title: '额度',
     key: 'quota',
-    width: 180,
+    width: 155,
     sorter: 'default',
     sortOrder: getSortOrder('quota'),
     render: account => {
@@ -1074,7 +1005,7 @@ const columns = computed<GridColumns<Account>>(() => [
   {
     title: '最近签到',
     key: 'last_sign',
-    width: 140,
+    width: 100,
     sorter: 'default',
     sortOrder: getSortOrder('last_sign'),
     render: account => {
@@ -1089,7 +1020,7 @@ const columns = computed<GridColumns<Account>>(() => [
   {
     title: '状态',
     key: 'health',
-    width: 150,
+    width: 119,
     sorter: 'default',
     sortOrder: getSortOrder('health'),
     render: account =>
@@ -1098,6 +1029,7 @@ const columns = computed<GridColumns<Account>>(() => [
         h(UiSwitch, {
           size: 'small',
           value: account.is_active,
+          'aria-label': `启用账号 ${account.username || account.id}`,
           disabled: togglingActiveId.value !== null && togglingActiveId.value !== account.id,
           loading: togglingActiveId.value === account.id,
           onClick: (event: MouseEvent) => event.stopPropagation(),
@@ -1108,50 +1040,31 @@ const columns = computed<GridColumns<Account>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 240,
-    render: account =>
-      h('div', { class: 'actions' }, [
-        h(UiButton, { size: 'tiny', quaternary: true, onClick: () => openAccountDetail(account) }, { default: () => '详情' }),
-        h(UiButton, { size: 'tiny', quaternary: true, onClick: () => showEditModal(account) }, { default: () => '编辑' }),
-        isNewApiAccount(account)
-          ? h(UiButton, { size: 'tiny', quaternary: true, onClick: () => showTokens(account) }, { default: () => 'Token' })
-          : null,
-        h(
-          UiButton,
-          {
-            size: 'tiny',
-            quaternary: true,
-            class: 'action-button',
-            disabled: !account.is_active,
-            loading: signingId.value === account.id,
-            onClick: () => handleSign(account)
-          },
-          { default: () => (signingId.value === account.id ? '' : '签到') }
-        ),
-        h(
-          UiButton,
-          {
-            size: 'tiny',
-            quaternary: true,
-            class: 'action-button',
-            loading: checkingId.value === account.id,
-            onClick: () => handleHealthCheck(account)
-          },
-          { default: () => (checkingId.value === account.id ? '' : '检查') }
-        ),
-        h(
-          UiConfirm,
-          {
-            onPositiveClick: () => handleDeleteAccount(account),
-            positiveText: '删除',
-            negativeText: '取消',
-          },
-          {
-            trigger: () => h(UiButton, { size: 'tiny', quaternary: true, type: 'error' }, { default: () => '删除' }),
-            default: () => `确定删除账号 "${account.username || '-'}" ？`
-          }
-        )
-      ])
+    width: 120,
+    align: 'right',
+    render: account => h('div', { class: 'actions' }, [
+      h(UiButton, {
+        size: 'tiny', quaternary: true, disabled: !account.is_active,
+        loading: signingId.value === account.id, onClick: () => handleSign(account)
+      }, { default: () => '签到' }),
+      h(UiDropdown, {
+        options: [
+          { label: '账号详情', key: 'details', icon: Users },
+          { label: '编辑账号', key: 'edit', icon: Pencil },
+          { label: '健康检查', key: 'health', icon: Activity, disabled: checkingId.value === account.id },
+          ...(isNewApiAccount(account) ? [{ label: '管理令牌', key: 'tokens', icon: KeyRound }] : []),
+          { type: 'divider' as const },
+          { label: '删除账号', key: 'delete', icon: Trash2, tone: 'error' as const }
+        ],
+        onSelect: (key: string | number) => {
+          if (key === 'details') openAccountDetail(account)
+          if (key === 'edit') showEditModal(account)
+          if (key === 'health') void handleHealthCheck(account)
+          if (key === 'tokens') void showTokens(account)
+          if (key === 'delete') accountToDelete.value = account
+        }
+      }, { default: () => h(UiButton, { size: 'tiny', quaternary: true, title: '更多操作', 'aria-label': '更多操作' }, { icon: () => h(Ellipsis, { size: 16 }) }) })
+    ])
   }
 ])
 
@@ -1168,15 +1081,16 @@ watch(accounts, (list) => {
   checkedRowKeys.value = checkedRowKeys.value.filter(key => validKeys.has(key))
 }, { deep: true })
 
-watch([selectedPlatformId, selectedGroupId, selectedStatus], () => {
-  void loadData(1)
-})
-
-watch(searchKeyword, () => {
+watch([selectedPlatformId, selectedGroupId, selectedStatus, () => searchKeyword.value.trim()], (next, previous) => {
   if (searchDebounceTimer !== null) {
     window.clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
   }
-
+  const filterChanged = next[0] !== previous[0] || next[1] !== previous[1] || next[2] !== previous[2]
+  if (filterChanged || !next[3]) {
+    void loadData(1)
+    return
+  }
   searchDebounceTimer = window.setTimeout(() => {
     searchDebounceTimer = null
     void loadData(1)
@@ -1193,6 +1107,7 @@ useEventStream((event) => {
 })
 
 onUnmounted(() => {
+  listRequest++
   if (eventRefreshTimer !== null) {
     window.clearTimeout(eventRefreshTimer)
   }
@@ -1205,447 +1120,51 @@ useViewRefresh(() => handleRefresh())
 </script>
 
 <style scoped>
-.accounts-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-3);
+.accounts-card { min-width: 0; }
+.accounts-toolbar .list-filters { flex: 0 1 610px; }
+@media (min-width: 1024px) { .accounts-toolbar .list-filters { justify-content: flex-end; } }
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-hover); }
+.bulk-bar-info { color: var(--signal-deep); white-space: nowrap; }
+.bulk-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.bulk-select { width: 110px; }
+.table-wrap { min-width: 0; }
+.table-wrap :deep(.grid__td) { height: 56px; }
+.table-wrap :deep(.grid__th) { color: var(--ink-muted); font-weight: 600; }
+.loading-state, .empty-state { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: 210px; padding: 20px; text-align: center; }
+.loading-text, .empty-state > svg { color: var(--ink-muted); }
+.empty-title { color: var(--ink-max); font-weight: 650; overflow-wrap: anywhere; }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 4px; }
+.pagination-wrap { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; padding: 10px 16px; border-top: 1px solid var(--line-faint); }
+.accounts-page :deep(.account-cell) { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.accounts-page :deep(.account-avatar-mini) { display: grid; place-items: center; width: 31px; height: 31px; flex: none; border-radius: 8px; background: var(--surface-active); color: var(--signal-deep); font-weight: 660; }
+.accounts-page :deep(.account-info), .accounts-page :deep(.account-name-row) { min-width: 0; }
+.accounts-page :deep(.account-name-row) { display: flex; align-items: center; gap: 4px; }
+.accounts-page :deep(.account-name) { color: var(--ink-max); font-weight: 620; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.accounts-page :deep(.account-name:hover) { color: var(--signal-deep); text-decoration: underline; text-underline-offset: 3px; }
+.accounts-page :deep(.account-sub) { overflow: hidden; color: var(--ink-muted); font-family: var(--font-mono); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.accounts-page :deep(.note-badge) { display: inline-flex; padding: 2px; color: var(--ink-muted); }
+.accounts-page :deep(.group-tag) { display: inline-block; max-width: 100%; overflow: hidden; padding: 2px 6px; border-radius: 5px; background: var(--surface-sunken); color: var(--ink); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.accounts-page :deep(.muted) { color: var(--ink-muted); }
+.accounts-page :deep(.quota-cell) { display: grid; gap: 4px; }
+.accounts-page :deep(.quota-main) { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 3px; font-variant-numeric: tabular-nums; }
+.accounts-page :deep(.quota-alert-icon) { display: inline-flex; color: var(--warn); }
+.accounts-page :deep(.quota-value) { color: var(--ink-max); font-weight: 640; }
+.accounts-page :deep(.quota-value.danger) { color: var(--warn); }
+.accounts-page :deep(.quota-sub) { color: var(--ink-muted); font-size: 11px; }
+.accounts-page :deep(.quota-bar) { height: 3px; border-radius: 3px; overflow: hidden; background: var(--surface-sunken); }
+.accounts-page :deep(.quota-bar-fill) { height: 100%; background: var(--signal); }
+.accounts-page :deep(.quota-bar-fill.danger) { background: var(--warn); }
+.accounts-page :deep(.sign-cell), .accounts-page :deep(.status-cell) { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.accounts-page :deep(.status-cell) { justify-content: space-between; }
+.accounts-page :deep(.tag-dot) { width: 6px; height: 6px; flex: none; border-radius: 50%; }
+.accounts-page :deep(.tag-dot.success) { background: var(--ok); }
+.accounts-page :deep(.tag-dot.error) { background: var(--bad); }
+.accounts-page :deep(.tag) { display: inline-flex; padding: 2px 6px; border-radius: 5px; color: var(--ink-muted); background: var(--surface-sunken); font-size: 11px; }
+.accounts-page :deep(.tag.success) { background: var(--ok-wash); color: var(--ok); }
+.accounts-page :deep(.tag.error) { background: var(--bad-wash); color: var(--bad); }
+.accounts-page :deep(.actions) { display: flex; align-items: center; justify-content: flex-end; gap: 3px; }
+@media (max-width: 600px) {
+  .bulk-bar { margin-inline: 10px; }
+  .pagination-wrap { padding-inline: 10px; }
 }
-
-.accounts-filter {
-  width: 100%;
-}
-
-.search-input {
-  flex: 1;
-  max-width: 360px;
-  min-width: 200px;
-}
-
-.filter-item {
-  width: 160px;
-}
-
-.status-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--spacing-1);
-  padding-top: var(--spacing-2);
-  border-top: 1px solid var(--border-color-light);
-}
-
-.bulk-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-3);
-  padding: var(--spacing-3);
-  border: 1px solid var(--border-color-light);
-  border-radius: var(--radius-md);
-  background: var(--bg-card);
-}
-
-.bulk-bar-info {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-}
-
-.bulk-bar-info strong {
-  color: var(--text-primary);
-  font-weight: var(--font-semibold);
-}
-
-.bulk-bar-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--spacing-2);
-  justify-content: flex-end;
-}
-
-.bulk-select {
-  width: 144px;
-}
-
-.status-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 var(--spacing-2);
-  background: transparent;
-  border: 1px solid var(--border-color-light);
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--font-medium);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.status-tab:hover {
-  border-color: var(--border-color);
-  background: var(--bg-card-hover);
-}
-
-.status-tab.active {
-  border-color: var(--primary-color);
-  background: var(--primary-color-light);
-  color: var(--primary-color);
-}
-
-.status-tab b {
-  font-weight: var(--font-semibold);
-  color: var(--text-primary);
-}
-
-.status-tab.active b {
-  color: var(--primary-color);
-}
-
-.accounts-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-color-light);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-}
-
-.loading-state {
-  min-height: 280px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--spacing-3);
-  color: var(--text-tertiary);
-}
-
-.loading-text {
-  font-size: var(--text-sm);
-}
-
-.table-wrap :deep(.n-data-table) {
-  border: none;
-  border-radius: 0;
-}
-
-.pagination-wrap {
-  display: flex;
-  justify-content: flex-end;
-  padding: var(--spacing-3) var(--spacing-4);
-  border-top: 1px solid var(--border-color-light);
-  background: var(--bg-card-hover);
-}
-
-.empty-state {
-  padding: var(--spacing-12) var(--spacing-5);
-}
-
-.empty-actions {
-  display: flex;
-  gap: var(--spacing-2);
-  flex-wrap: wrap;
-  justify-content: center;
-  margin-top: var(--spacing-2);
-}
-
-/* Cell styles */
-.accounts-page :deep(.account-cell) {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: var(--spacing-2);
-}
-
-.accounts-page :deep(.account-avatar-mini) {
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  background: var(--primary-color-light);
-  color: var(--primary-color);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
-  font-weight: var(--font-semibold);
-  cursor: pointer;
-}
-
-.accounts-page :deep(.account-info) {
-  min-width: 0;
-}
-
-.accounts-page :deep(.account-name-row) {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 6px;
-}
-
-.accounts-page :deep(.account-name) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-primary);
-  font-weight: var(--font-medium);
-  cursor: pointer;
-}
-
-.accounts-page :deep(.account-name:hover) {
-  color: var(--primary-color);
-}
-
-.accounts-page :deep(.account-sub) {
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-  font-family: var(--font-mono);
-}
-
-.accounts-page :deep(.note-badge) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--bg-secondary);
-  color: var(--text-tertiary);
-}
-
-.accounts-page :deep(.group-tag) {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 6px;
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  border-radius: var(--radius-xs);
-  font-size: var(--text-xs);
-}
-
-.accounts-page :deep(.muted) {
-  color: var(--text-quaternary);
-}
-
-.accounts-page :deep(.quota-cell) {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.accounts-page :deep(.quota-main) {
-  display: flex;
-  align-items: baseline;
-  gap: 2px;
-}
-
-.accounts-page :deep(.quota-alert-icon) {
-  display: inline-flex;
-  align-items: center;
-  color: var(--error-color);
-  margin-right: 2px;
-}
-
-.accounts-page :deep(.quota-value) {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: var(--font-semibold);
-  color: var(--text-primary);
-}
-
-.accounts-page :deep(.quota-value.danger) {
-  color: var(--error-color);
-}
-
-.accounts-page :deep(.quota-sub) {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-}
-
-.accounts-page :deep(.quota-bar) {
-  height: 2px;
-  background: var(--border-color-light);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.accounts-page :deep(.quota-bar-fill) {
-  height: 100%;
-  background: var(--primary-color);
-  transition: width var(--transition-slow);
-}
-
-.accounts-page :deep(.quota-bar-fill.danger) {
-  background: var(--error-color);
-}
-
-.accounts-page :deep(.sign-cell) {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-}
-
-.accounts-page :deep(.tag-dot) {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-}
-
-.accounts-page :deep(.tag-dot.success) {
-  background: var(--success-color);
-}
-
-.accounts-page :deep(.tag-dot.error) {
-  background: var(--error-color);
-}
-
-.accounts-page :deep(.tag) {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius-xs);
-  font-size: var(--text-xs);
-  font-weight: var(--font-medium);
-}
-
-.accounts-page :deep(.tag.success) {
-  background: var(--success-color-light);
-  color: var(--success-color);
-}
-
-.accounts-page :deep(.tag.error) {
-  background: var(--error-color-light);
-  color: var(--error-color);
-}
-
-.accounts-page :deep(.tag.warning) {
-  background: var(--warning-color-light);
-  color: var(--warning-color);
-}
-
-.accounts-page :deep(.tag.default) {
-  background: var(--bg-secondary);
-  color: var(--text-tertiary);
-}
-
-.accounts-page :deep(.status-cell) {
-  display: inline-grid;
-  grid-template-columns: 56px 42px;
-  align-items: center;
-  gap: var(--spacing-2);
-  min-width: 106px;
-}
-
-.accounts-page :deep(.status-cell .tag) {
-  justify-content: center;
-}
-
-.accounts-page :deep(.actions) {
-  display: flex;
-  gap: 2px;
-}
-
-.accounts-page :deep(.action-button) {
-  width: 42px;
-}
-
-.accounts-page :deep(.account-row-warning td) {
-  background: rgba(217, 119, 6, 0.06);
-}
-
-.accounts-page :deep(.account-row-alert td) {
-  background: rgba(220, 38, 38, 0.06);
-}
-
-@media (max-width: 900px) {
-  .search-input {
-    max-width: none;
-  }
-
-  .bulk-bar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .bulk-bar-actions {
-    justify-content: flex-start;
-  }
-}
-
-@media (max-width: 640px) {
-  .accounts-filter {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .filter-item {
-    width: 100%;
-  }
-
-  .bulk-select {
-    width: 100%;
-  }
-}
-
-/* ────────── account operations visual layer */
-.accounts-page { gap: clamp(14px, 1.8vw, 24px); padding-bottom: 48px; }
-.accounts-hero { position: relative; isolation: isolate; min-height: 310px; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(220px, .55fr); gap: 28px; align-items: end; overflow: hidden; padding: clamp(24px, 4vw, 52px); border: 1px solid var(--line); border-radius: 26px; background: radial-gradient(circle at 90% 18%, var(--signal-wash), transparent 25%), linear-gradient(135deg, var(--surface-raised), var(--surface-inset)); box-shadow: var(--lift-3); }
-.accounts-hero__grid { position: absolute; inset: 0; z-index: -1; opacity: .55; background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px); background-size: 40px 40px; mask-image: linear-gradient(to right, black 34%, transparent 100%); }
-.accounts-hero::after { content: ''; position: absolute; right: 22%; top: -60%; z-index: -1; width: 340px; aspect-ratio: 1; border: 1px solid color-mix(in srgb, var(--signal) 28%, transparent); border-radius: 50%; box-shadow: 0 0 0 52px color-mix(in srgb, var(--signal) 5%, transparent), 0 0 0 104px color-mix(in srgb, var(--signal) 3%, transparent); }
-.accounts-hero__copy { align-self: center; max-width: 720px; }
-.eyebrow-line { display: flex; align-items: center; gap: 9px; color: var(--ink-muted); font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; }
-.eyebrow-line .mono { margin-left: auto; color: var(--ink-faint); }
-.live-pulse { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 5px var(--signal-wash), 0 0 14px var(--signal-glow); }
-.accounts-hero h2 { margin: 36px 0 16px; color: var(--ink-max); font-family: var(--font-display); font-size: clamp(38px, 5.1vw, 72px); font-weight: 470; line-height: .98; letter-spacing: -.065em; }
-.accounts-hero h2 em { display: block; color: var(--signal-deep); font-style: normal; font-weight: 720; }
-.accounts-hero p { max-width: 580px; margin: 0; color: var(--ink-muted); font-size: 13px; line-height: 1.85; }
-.accounts-hero__actions { display: flex; align-items: center; gap: 16px; margin-top: 25px; }
-.hero-link { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .12em; }
-.accounts-hero__readout { align-self: center; padding: 22px; border: 1px solid var(--line); border-radius: 20px; background: color-mix(in srgb, var(--surface-overlay) 76%, transparent); backdrop-filter: blur(20px); }
-.hero-readout__label { color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .16em; }
-.hero-readout__value { margin: 16px 0 20px; color: var(--ink-max); font-family: var(--font-display); font-size: clamp(54px, 6vw, 78px); font-weight: 620; line-height: .85; letter-spacing: -.08em; }
-.hero-readout__value small { margin-left: 4px; color: var(--signal-deep); font-family: var(--font-mono); font-size: 12px; letter-spacing: 0; }
-.hero-readout__meta { display: flex; justify-content: space-between; gap: 12px; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .1em; }
-.hero-readout__meta strong { color: var(--ink-strong); font-size: 11px; }
-.hero-readout__bar { height: 3px; margin: 12px 0 15px; overflow: hidden; border-radius: 99px; background: var(--line-faint); }
-.hero-readout__bar span { display: block; height: 100%; border-radius: inherit; background: var(--signal); box-shadow: 0 0 12px var(--signal-glow); transition: width .5s; }
-.hero-readout__counts { display: flex; flex-wrap: wrap; gap: 7px 12px; color: var(--ink-muted); font-family: var(--font-mono); font-size: 9px; }
-.status-dot { display: inline-block; width: 6px; height: 6px; margin-right: 3px; border-radius: 50%; background: var(--line-strong); }
-.status-dot.success { background: var(--ok); }
-.status-dot.error { background: var(--bad); }
-.status-dot.default { background: var(--ink-faint); }
-.accounts-hero__actions-panel { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-top: 16px; border-top: 1px solid var(--line-faint); }
-.accounts-hero__actions-panel > .mono { color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .16em; }
-.accounts-hero__actions-panel .toolbar-actions { flex-wrap: wrap; }
-.accounts-console { gap: 14px; padding: 17px; border-radius: 20px; background: linear-gradient(135deg, var(--surface-raised), var(--surface-inset)); box-shadow: var(--lift-2); }
-.console-topline { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line-faint); }
-.console-topline > div { display: flex; align-items: baseline; gap: 13px; }
-.console-code { color: var(--signal-deep); font-size: 9px; letter-spacing: .14em; }
-.console-topline strong { color: var(--ink-strong); font-size: 12px; }
-.console-live { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .09em; }
-.console-live span { width: 5px; height: 5px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 9px var(--signal-glow); }
-.accounts-console .status-tabs { padding-top: 13px; border-top: 1px solid var(--line-faint); }
-.status-tab { border-radius: 7px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .02em; }
-.status-tab.active { box-shadow: 0 0 0 1px var(--signal-glow); }
-.bulk-bar { border-radius: 16px; border-color: var(--signal-glow); background: linear-gradient(90deg, var(--signal-wash), var(--surface-raised)); box-shadow: var(--lift-2); }
-.accounts-card { border-color: var(--line); border-radius: 20px; box-shadow: var(--lift-2); }
-.pagination-wrap { background: var(--surface-inset); border-color: var(--line-faint); }
-
-@media (max-width: 920px) {
-  .accounts-hero { grid-template-columns: 1fr; }
-  .accounts-hero__readout { max-width: 420px; }
-  .accounts-hero__actions-panel { align-items: flex-start; flex-direction: column; }
-}
-@media (max-width: 640px) {
-  .accounts-hero { min-height: 0; padding: 22px; border-radius: 20px; }
-  .eyebrow-line .mono { display: none; }
-  .accounts-hero h2 { margin-top: 34px; font-size: clamp(40px, 12vw, 58px); }
-  .accounts-hero__actions { align-items: flex-start; flex-direction: column; }
-  .accounts-hero__actions-panel .toolbar-actions { align-items: stretch; flex-direction: column; width: 100%; }
-  .accounts-hero__actions-panel .toolbar-actions :deep(.ui-button) { width: 100%; }
-  .console-topline { align-items: flex-start; flex-direction: column; }
-  .console-topline > div { align-items: flex-start; flex-direction: column; gap: 4px; }
-  .accounts-console .accounts-filter { flex-direction: column; align-items: stretch; }
-}</style>
+</style>

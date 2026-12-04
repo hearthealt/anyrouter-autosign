@@ -28,9 +28,14 @@ def normalize_proxy_url(value: Optional[str]) -> Optional[str]:
 
 def validate_proxy_url(proxy_url: str) -> None:
     """验证代理地址格式，仅支持 HTTP/HTTPS 代理。"""
-    parsed = urlsplit(proxy_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise HTTPException(status_code=400, detail="代理地址格式无效，请填写 HTTP/HTTPS 代理地址")
+    try:
+        parsed = urlsplit(proxy_url)
+        host = parsed.hostname
+        if parsed.scheme in {"http", "https"} and host and not any(c.isspace() for c in host) and parsed.port != 0:
+            return
+    except ValueError:
+        pass
+    raise HTTPException(status_code=400, detail="代理地址格式无效，请填写 HTTP/HTTPS 代理地址")
 
 
 def mask_proxy_url(proxy_url: str) -> str:

@@ -1,16 +1,4 @@
-/**
- * 设计令牌 —— Telemetry as Instrument
- *
- * 把签到系统当作一台精密仪器的读数面板。三条原则：
- *
- * 1. 单色基底 + 一个信号色。层次靠材质（噪点、极细网格、发光描边）而非配色制造。
- * 2. 两套排版尺度并置：门面页用 --display-*（可到 200px 可变字重），
- *    数据页用 --fn-*（12–13px 功能字号）。尺度反差本身就是视觉冲击力。
- * 3. 时间函数只有弹簧。这里不提供 duration/easing 令牌，动效参数见 design/motion.ts。
- *
- * 文件末尾有一段**兼容别名**，把旧 global.css 的变量名映射到新令牌，
- * 让 25 个视图文件在迁移期间不会集体崩掉。全部迁完后删除该段。
- */
+/** Shared colors, typography and surfaces for the AnyRouter web workspace. */
 
 /* ─────────────────────────────────────────────── 字体 */
 
@@ -51,37 +39,37 @@
 :root {
   color-scheme: light;
 
-  /* 表面：暖白纸感，不用纯白当页底 */
-  --surface-page: #f4f4f1;
-  --surface-sunken: #ececea;
+  /* 表面：雾灰页底配白色内容面。 */
+  --surface-page: #f4f6f9;
+  --surface-sunken: #e9eef6;
   --surface-raised: #ffffff;
   --surface-overlay: #ffffff;
-  --surface-inset: #f8f8f6;
-  --surface-hover: #f0f0ed;
-  --surface-active: #e7e7e3;
-  --surface-inverse: #0a0b0d;
+  --surface-inset: #f7f9fc;
+  --surface-hover: #f3f6fc;
+  --surface-active: #e8effd;
+  --surface-inverse: #172540;
 
   /* 文字 */
-  --ink-max: #0a0b0d;
-  --ink-strong: #1c1e22;
-  --ink: #3d4148;
-  --ink-muted: #6b7078;
-  --ink-faint: #969ba3;
-  --ink-ghost: #b8bcc2;
+  --ink-max: #172540;
+  --ink-strong: #23324b;
+  --ink: #42516a;
+  --ink-muted: #576782;
+  --ink-faint: #62728b;
+  --ink-ghost: #71809a;
   --ink-inverse: #f6f6f4;
 
   /* 描边：极细，靠明度差不靠颜色 */
-  --line-faint: #e6e6e2;
-  --line: #d9d9d4;
-  --line-strong: #c2c2bb;
+  --line-faint: #e9edf4;
+  --line: #dce3ee;
+  --line-strong: #b7c5da;
 
-  /* 信号色：酸性荧光黄绿。亮色主题下亮版只能做填充底， */
-  /* 文字/描边必须用 -deep，否则对比度不过关 */
-  --signal: #c8f01e;
-  --signal-deep: #5c7000;
-  --signal-ink: #14180a;
-  --signal-wash: rgba(200, 240, 30, 0.16);
-  --signal-glow: rgba(200, 240, 30, 0.42);
+  /* 信号色：钴蓝，亮色使用深色填充和白字。 */
+  /* 链接与选中态使用 -deep。 */
+  --signal: #3156c7;
+  --signal-deep: #2647ac;
+  --signal-ink: #ffffff;
+  --signal-wash: rgba(49, 86, 199, 0.10);
+  --signal-glow: rgba(49, 86, 199, 0.22);
 
   /* 语义色 */
   --ok: #15803d;
@@ -110,33 +98,33 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --surface-page: #08090b;
-  --surface-sunken: #050608;
-  --surface-raised: #0f1115;
-  --surface-overlay: #14171c;
-  --surface-inset: #0c0e11;
-  --surface-hover: #16191e;
-  --surface-active: #1d2127;
+  --surface-page: #111826;
+  --surface-sunken: #131d2e;
+  --surface-raised: #1a2436;
+  --surface-overlay: #202c41;
+  --surface-inset: #151f30;
+  --surface-hover: #25324a;
+  --surface-active: #293858;
   --surface-inverse: #f6f6f4;
 
-  --ink-max: #f7f8f8;
-  --ink-strong: #e2e4e7;
-  --ink: #b6bac0;
-  --ink-muted: #82878f;
-  --ink-faint: #5b6068;
-  --ink-ghost: #3d424a;
-  --ink-inverse: #08090b;
+  --ink-max: #eef3fd;
+  --ink-strong: #d8e3f7;
+  --ink: #c1cee5;
+  --ink-muted: #a6b5ce;
+  --ink-faint: #96a6c0;
+  --ink-ghost: #7e90ae;
+  --ink-inverse: #111826;
 
-  --line-faint: #1a1d22;
-  --line: #262a31;
-  --line-strong: #383d46;
+  --line-faint: #29364d;
+  --line: #35445f;
+  --line-strong: #5a6d8d;
 
   /* 暗底上信号色可以全力发挥 */
-  --signal: #d4ff3f;
-  --signal-deep: #d4ff3f;
-  --signal-ink: #0d1104;
-  --signal-wash: rgba(212, 255, 63, 0.13);
-  --signal-glow: rgba(212, 255, 63, 0.5);
+  --signal: #a6baff;
+  --signal-deep: #a6baff;
+  --signal-ink: #17264a;
+  --signal-wash: rgba(166, 186, 255, 0.14);
+  --signal-glow: rgba(166, 186, 255, 0.27);
 
   --ok: #4ade80;
   --ok-wash: rgba(74, 222, 128, 0.13);
@@ -171,7 +159,7 @@
   --fn-2xs: 10px;
   --fn-xs: 11px;
   --fn-sm: 12px;
-  --fn-md: 13px;
+  --fn-md: 14px;
   --fn-lg: 15px;
   --fn-xl: 18px;
   --fn-2xl: 22px;
@@ -216,7 +204,7 @@
   --s24: 96px;
   --s32: 128px;
 
-  /* 仪器感要硬朗：默认圆角比改造前更小 */
+  /* Small controls and larger content surfaces use different radii. */
   --r-xs: 2px;
   --r-sm: 4px;
   --r-md: 6px;

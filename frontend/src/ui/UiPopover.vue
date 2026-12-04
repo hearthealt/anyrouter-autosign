@@ -6,7 +6,7 @@
 -->
 <template>
   <span ref="anchor" class="ui-pop__anchor" v-bind="anchorHandlers">
-    <slot name="trigger" />
+    <slot name="trigger" :expanded="open" />
   </span>
 
   <Teleport to="body">
@@ -15,9 +15,10 @@
         v-if="open"
         ref="layer"
         :class="['ui-pop', `ui-pop--${position.placement.split('-')[0]}`, { 'is-bare': bare }]"
-        role="dialog"
-        :style="{ top: `${position.top}px`, left: `${position.left}px`, width: widthStyle }"
+        :role="popupRole"
+        :style="{ top: `${position.top}px`, left: `${position.left}px`, width: widthStyle, maxHeight: position.maxHeight ? `${position.maxHeight}px` : undefined, visibility: positioned ? undefined : 'hidden' }"
         v-bind="layerHandlers"
+        @keydown="onLayerKeydown"
       >
         <span v-if="arrow" class="ui-pop__arrow" aria-hidden="true" />
         <div class="ui-pop__inner"><slot /></div>
@@ -27,9 +28,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { useAnchoredLayer, type Placement } from './useAnchoredLayer'
-import { useEscapeKey, useOutsidePointer } from './useOverlay'
+import { exitLayerOnTab, useEscapeKey, useOutsidePointer } from './useOverlay'
 
 const props = withDefaults(defineProps<{
   trigger?: 'click' | 'hover' | 'manual'
@@ -40,10 +41,14 @@ const props = withDefaults(defineProps<{
   bare?: boolean
   width?: number | string
   disabled?: boolean
+  popupRole?: 'dialog' | 'presentation'
+  focusOnOpen?: boolean
 }>(), {
   trigger: 'click',
   placement: 'bottom',
   arrow: true,
+  show: undefined,
+  popupRole: 'dialog',
 })
 
 const emit = defineEmits<{ 'update:show': [value: boolean] }>()
@@ -52,43 +57,57 @@ const anchor = ref<HTMLElement | null>(null)
 const layer = ref<HTMLElement | null>(null)
 const internal = ref(false)
 
-const open = computed(() => (props.trigger === 'manual' ? !!props.show : internal.value))
+const open = computed(() => !props.disabled && (props.show ?? (props.trigger === 'manual' ? false : internal.value)))
 
 const widthStyle = computed(() =>
   props.width === undefined ? undefined : typeof props.width === 'number' ? `${props.width}px` : props.width,
 )
 
-const { position, track, untrack, update } = useAnchoredLayer(anchor, layer, {
+const { position, positioned, track, untrack } = useAnchoredLayer(anchor, layer, {
   placement: props.placement,
   offset: props.arrow ? 9 : 6,
 })
 
-useEscapeKey(open, () => setOpen(false))
-useOutsidePointer(
-  computed(() => open.value && props.trigger === 'click'),
-  [anchor, layer],
-  () => setOpen(false),
-)
+function focusTrigger() {
+  const target = anchor.value?.querySelector<HTMLElement>('button, input, a[href], [tabindex]:not([tabindex="-1"])')
+  target?.focus({ preventScroll: true })
+}
+defineExpose({ focusTrigger })
 
-async function setOpen(next: boolean) {
+useEscapeKey(open, () => {
+  const focusWasInside = layer.value?.contains(document.activeElement)
+  setOpen(false)
+  if (focusWasInside) focusTrigger()
+})
+useOutsidePointer(computed(() => open.value && props.trigger !== 'hover'), [anchor, layer], () => setOpen(false))
+
+function onLayerKeydown(event: KeyboardEvent) {
+  if (!props.focusOnOpen || !layer.value) return
+  exitLayerOnTab(event, layer.value, () => {
+    setOpen(false)
+    focusTrigger()
+  })
+}
+
+watch([positioned, open], ([ready, expanded]) => {
+  if (ready && expanded && props.focusOnOpen) layer.value?.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true })
+}, { flush: 'post' })
+
+function setOpen(next: boolean) {
   if (props.disabled && next) return
-  if (props.trigger === 'manual') {
-    emit('update:show', next)
-    return
-  }
-  internal.value = next
+  if (props.show === undefined && props.trigger !== 'manual') internal.value = next
   emit('update:show', next)
 }
 
 watch(open, async on => {
-  if (on) {
-    await nextTick()
-    track()
-    update()
-  } else {
+  if (!on) {
     untrack()
+    return
   }
-})
+  positioned.value = false
+  await nextTick()
+  if (open.value) track()
+}, { immediate: true })
 
 // hover 模式：离开后延迟关闭，留出指针跨越间隙的时间
 let closeTimer = 0
@@ -99,6 +118,8 @@ function cancelClose() {
     closeTimer = 0
   }
 }
+
+onScopeDispose(cancelClose)
 
 function scheduleClose() {
   cancelClose()
@@ -129,22 +150,22 @@ const layerHandlers = computed(() =>
 .ui-pop {
   position: fixed;
   z-index: var(--z-layer);
-  max-width: min(92vw, 380px);
+  max-width: min(calc(100vw - 24px), 380px);
   border: 1px solid var(--line);
-  border-radius: var(--r-md);
+  border-radius: 9px;
   background: var(--surface-overlay);
-  box-shadow: var(--lift-4);
+  box-shadow: var(--lift-3);
   color: var(--ink);
   font-size: var(--fn-sm);
   line-height: var(--leading-normal);
 }
 
 .ui-pop.is-bare {
-  max-width: none;
+  max-width: calc(100vw - 24px);
   padding: 0;
 }
 
-.ui-pop__inner { padding: var(--s3) var(--s4); }
+.ui-pop__inner { position: relative; max-height: inherit; overflow: auto; overscroll-behavior: contain; padding: 10px 12px; border-radius: inherit; }
 .ui-pop.is-bare .ui-pop__inner { padding: 4px; }
 
 /* 箭头：旋转 45° 的方块，只留朝外的两条边框 */
@@ -197,6 +218,7 @@ const layerHandlers = computed(() =>
 .ui-layer-enter-from,
 .ui-layer-leave-to {
   opacity: 0;
-  transform: scale(0.97);
+  transform: translateY(2px);
 }
+@media (prefers-reduced-motion: reduce) { .ui-layer-enter-active, .ui-layer-leave-active { transition: none; } }
 </style>

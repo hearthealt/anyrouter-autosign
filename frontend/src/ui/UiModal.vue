@@ -18,7 +18,7 @@
           :style="width ? { maxWidth: typeof width === 'number' ? `${width}px` : width } : undefined"
           role="dialog"
           aria-modal="true"
-          :aria-label="title || undefined"
+          :aria-label="ariaLabel || title || undefined"
           tabindex="-1"
         >
           <header v-if="title || $slots.header" class="ui-modal__head">
@@ -70,6 +70,7 @@ import { useEscapeKey, useFocusTrap, useScrollLock } from './useOverlay'
 const props = withDefaults(defineProps<{
   show?: boolean
   title?: string
+  ariaLabel?: string
   kicker?: string
   content?: string
   size?: 'sm' | 'md' | 'lg' | 'xl'
@@ -109,13 +110,13 @@ const isDialog = computed(() => props.preset === 'dialog' || !!props.positiveTex
 
 useFocusTrap(showRef, panel)
 useScrollLock(showRef)
-useEscapeKey(computed(() => showRef.value && props.closeOnEsc), close)
+useEscapeKey(showRef, () => { if (props.closeOnEsc) close() })
 
 // 用弹簧做进场而不是 CSS transition，和全站动效语言保持一致
 watch(showRef, async on => {
   if (!on) return
   await nextTick()
-  if (panel.value) springIn(panel.value, { y: 18, scale: 0.97 })
+  if (showRef.value && panel.value) springIn(panel.value, { y: 7, scale: 0.99 })
 })
 
 function close() {
@@ -142,14 +143,15 @@ function onClosed() {
 
 <style scoped>
 .ui-modal-mask {
+  --dialog-inline: 18px;
+  --dialog-gutter: clamp(12px, 3vw, 28px);
   position: fixed;
   inset: 0;
   z-index: var(--z-modal);
   display: grid;
   place-items: center;
-  padding: var(--s6);
-  background: color-mix(in srgb, var(--surface-inverse) 42%, transparent);
-  backdrop-filter: blur(6px) saturate(1.1);
+  padding: var(--dialog-gutter);
+  background: rgb(10 19 36 / 46%);
   overflow-y: auto;
 }
 
@@ -158,9 +160,11 @@ function onClosed() {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-height: calc(100dvh - var(--s12));
+  min-width: 0;
+  max-height: calc(100dvh - 2 * var(--dialog-gutter));
+  overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: 12px;
   background: var(--surface-overlay);
   box-shadow: var(--lift-4);
   outline: none;
@@ -175,7 +179,7 @@ function onClosed() {
   overflow: hidden;
   border: 0;
   background: transparent;
-  box-shadow: none;
+  box-shadow: var(--lift-4);
 }
 
 .ui-modal__bare {
@@ -190,10 +194,12 @@ function onClosed() {
 
 .ui-modal__head {
   display: flex;
-  align-items: flex-start;
+  flex: none;
+  min-height: 51px;
+  align-items: center;
   justify-content: space-between;
   gap: var(--s4);
-  padding: var(--s4) var(--s5);
+  padding: 9px var(--dialog-inline);
   border-bottom: 1px solid var(--line-faint);
 }
 
@@ -205,7 +211,7 @@ function onClosed() {
 
 .ui-modal__title {
   margin: 0;
-  font-size: var(--fn-lg);
+  font-size: 17px;
   font-weight: var(--weight-semibold);
   letter-spacing: var(--track-tight);
   color: var(--ink-max);
@@ -216,13 +222,13 @@ function onClosed() {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  margin: -3px -6px 0 0;
+  width: 30px;
+  height: 30px;
+  margin-right: -5px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
@@ -237,24 +243,27 @@ function onClosed() {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: var(--s5);
+  padding: 14px var(--dialog-inline) 16px;
 }
 
 .ui-modal__content {
   color: var(--ink);
   font-size: var(--fn-md);
   line-height: var(--leading-loose);
+  overflow-wrap: anywhere;
 }
 
 .ui-modal__foot {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--s2);
-  padding: var(--s3) var(--s5);
+  padding: 9px var(--dialog-inline);
   border-top: 1px solid var(--line-faint);
   background: var(--surface-inset);
-  border-radius: 0 0 var(--r-lg) var(--r-lg);
+
 }
 
 /* 遮罩淡入；面板位移由 springIn 负责 */
@@ -264,12 +273,6 @@ function onClosed() {
 .ui-mask-enter-from,
 .ui-mask-leave-to { opacity: 0; }
 
-@media (max-width: 640px) {
-  .ui-modal-mask {
-    padding: var(--s3);
-    place-items: end stretch;
-  }
-
-  .ui-modal { max-height: calc(100dvh - var(--s6)); }
-}
+@media (max-width: 580px) { .ui-modal-mask { --dialog-inline: 14px; } }
+@media (prefers-reduced-motion: reduce) { .ui-mask-enter-active, .ui-mask-leave-active { transition: none; } }
 </style>

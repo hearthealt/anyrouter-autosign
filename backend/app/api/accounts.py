@@ -25,6 +25,7 @@ from app.services import (
     refresh_account_user_cache,
     resolve_session_cookie,
 )
+from app.services.account_session import get_new_api_credential_method
 from app.services.adapters import adapter_registry
 from app.services.audit import log_action
 from app.services.events import publish_event
@@ -176,6 +177,14 @@ def clean_account_proxy(proxy_mode: Optional[str], proxy_url: Optional[str]) -> 
     return mode, None
 
 
+def resolve_updated_account_proxy(account: Account, updates: Dict[str, Any]) -> Tuple[str, Optional[str]]:
+    mode = updates.get("proxy_mode", account.proxy_mode or "direct")
+    url = updates.get("proxy_url", account.proxy_url)
+    if mode == "custom" and url == "" and account.proxy_url:
+        url = account.proxy_url
+    return clean_account_proxy(mode, url)
+
+
 VALID_AUTH_TYPES = {"none", "custom", "bearer", "cookie", "header", "basic", SCHEME_REFRESH}
 MAX_AUTH_DATA_LENGTH = 64 * 1024
 
@@ -314,6 +323,7 @@ def _create_account_record(db: Session, data: Any) -> Account:
         new_api_auth_type, new_api_auth_data, auth_data_dict = prepare_new_api_auth(
             data.auth_type, data.auth_data
         )
+        credential_method = new_api_auth_type or "none"
         if bool(login_username) != bool(login_password):
             raise HTTPException(status_code=400, detail="登录账号和密码需要同时填写")
         # User ID 只在手填 Session Cookie 时是必需的 —— cookie 本身不带身份，
@@ -402,6 +412,7 @@ def _create_account_record(db: Session, data: Any) -> Account:
             login_password=login_password,
             anyrouter_user_id=numeric_user_id,
             external_user_id=str(numeric_user_id),
+            credential_method=credential_method,
             auth_type=new_api_auth_type,
             auth_data=new_api_auth_data,
             username=user_info.get("username"),
@@ -434,6 +445,10 @@ def _create_account_record(db: Session, data: Any) -> Account:
 def build_account_response(db: Session, account: Account) -> AccountResponse:
     """统一构造账号响应。"""
     total_quota = account.cached_quota + account.cached_used_quota
+    platform = get_account_platform(account)
+    credential_method = (
+        get_new_api_credential_method(account) if not platform or platform.adapter_type != ADAPTER_TYPE_HTTP else None
+    )
     return AccountResponse(
         id=account.id,
         username=account.username,
@@ -442,6 +457,7 @@ def build_account_response(db: Session, account: Account) -> AccountResponse:
         login_username=account.login_username,
         has_login_credentials=has_login_credentials(account),
         external_user_id=account.external_user_id,
+        credential_method=credential_method,
         auth_type=account.auth_type,
         has_auth_data=bool(account.auth_data),
         proxy_mode=account.proxy_mode or "direct",
@@ -452,7 +468,7 @@ def build_account_response(db: Session, account: Account) -> AccountResponse:
         is_active=account.is_active,
         created_at=account.created_at,
         updated_at=account.updated_at,
-        platform=get_account_platform(account),
+        platform=platform,
         notify_channels=get_account_notify_channels(db, account.id),
         last_sign=get_last_sign(db, account.id),
         health_status=account.health_status or "unknown",
@@ -756,7 +772,8 @@ def get_account(account_id: int, db: Session = Depends(get_db)):
 
 
 # 只落本地库、不依赖平台凭证的字段
-LOCAL_ONLY_UPDATE_FIELDS = {"is_active", "group_id", "note"}
+PROXY_UPDATE_FIELDS = {"proxy_mode", "proxy_url"}
+LOCAL_ONLY_UPDATE_FIELDS = {"is_active", "group_id", "note"} | PROXY_UPDATE_FIELDS
 
 
 def apply_local_account_fields(account: Account, updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -790,10 +807,17 @@ def update_account(
 
     updates = data.model_dump(exclude_unset=True)
 
-    # 只调整本地状态（禁用/分组/备注）时不回平台校验凭证：凭证已失效的账号也要能禁用。
-    # 启用账号会走下面的完整流程，仍然确认凭证可用。
+    # 单独调整访问出口只保存配置，连通性由健康检查确认。
+    # 启用账号或替换凭证仍走完整的平台校验流程。
     if updates and set(updates) <= LOCAL_ONLY_UPDATE_FIELDS and updates.get("is_active") is not True:
+        proxy = resolve_updated_account_proxy(account, updates) if PROXY_UPDATE_FIELDS.intersection(updates) else None
         local_changes = apply_local_account_fields(account, updates)
+        if proxy is not None and proxy != (account.proxy_mode or "direct", account.proxy_url):
+            account.proxy_mode, account.proxy_url = proxy
+            account.health_status = "unknown"
+            account.health_message = None
+            account.last_health_check = None
+            local_changes["proxy_mode"] = account.proxy_mode
         account.updated_at = datetime.now()
         db.commit()
         db.refresh(account)
@@ -816,11 +840,7 @@ def update_account(
     adapter = get_platform_adapter(platform_config)
     changes: Dict[str, Any] = {}
 
-    proxy_mode = updates.get("proxy_mode", account.proxy_mode or "direct")
-    proxy_url = updates.get("proxy_url", account.proxy_url)
-    if proxy_mode == "custom" and updates.get("proxy_url") == "" and account.proxy_url:
-        proxy_url = account.proxy_url
-    proxy_mode, proxy_url = clean_account_proxy(proxy_mode, proxy_url)
+    proxy_mode, proxy_url = resolve_updated_account_proxy(account, updates)
 
     if platform_config["adapter_type"] == ADAPTER_TYPE_HTTP:
         external_user_id = clean_optional_str(
@@ -855,6 +875,7 @@ def update_account(
         account.platform_id = target_platform.id
         account.session_cookie = session_cookie or ""
         account.external_user_id = external_user_id
+        account.credential_method = None
         account.auth_type = auth_type
         account.auth_data = auth_data
         account.anyrouter_user_id = None
@@ -875,27 +896,41 @@ def update_account(
         )
         login_username = clean_optional_str(updates.get("login_username", account.login_username))
         login_password = clean_optional_secret(updates.get("login_password", account.login_password))
+        login_changed = "login_username" in updates or "login_password" in updates
         if updates.get("clear_login_credentials"):
             login_username = None
             login_password = None
-        if bool(login_username) != bool(login_password):
+        if login_changed and bool(login_username) != bool(login_password):
             raise HTTPException(status_code=400, detail="登录账号和密码需要同时填写")
 
-        prefer_login = "login_username" in updates or "login_password" in updates
-
-        # 解析面板凭证：显式清除 → 回落 session cookie；未提及 → 保持原样
+        previous_method = get_new_api_credential_method(account)
+        credential_method = previous_method
+        supplied_session = clean_optional_str(updates.get("session_cookie"))
+        # 显式切换时保存所选方式；与下面校验、登录取得的运行凭证分开。
         if updates.get("clear_auth_data"):
+            credential_method = "none"
             new_api_auth_type, new_api_auth_data, auth_data_dict = None, None, {}
         elif "auth_type" in updates or "auth_data" in updates:
-            current_auth_data = load_auth_data(account) if "auth_data" not in updates else None
+            requested_type = updates.get("auth_type", account.auth_type)
+            # 不能把自动登录拿到的令牌当作新选择的手工凭证。
+            reuse_auth_data = "auth_type" not in updates or (requested_type or "").strip().lower() == previous_method
+            current_auth_data = load_auth_data(account) if reuse_auth_data and "auth_data" not in updates else None
             new_api_auth_type, new_api_auth_data, auth_data_dict = prepare_new_api_auth(
-                updates.get("auth_type", account.auth_type),
+                requested_type,
                 updates.get("auth_data", current_auth_data),
             )
+            if "auth_type" in updates:
+                credential_method = new_api_auth_type or "none"
+        elif credential_method == "none" and supplied_session:
+            new_api_auth_type, new_api_auth_data, auth_data_dict = None, None, {}
         else:
             new_api_auth_type = account.auth_type
             new_api_auth_data = account.auth_data
             auth_data_dict = load_auth_data(account)
+
+        prefer_login = credential_method == "none" and bool(login_username and login_password) and (
+            login_changed or (previous_method != credential_method and not supplied_session)
+        )
 
         # 仅在启用原平台账号且没有替换凭证时，用保存的账号密码兜底一次。
         can_retry_login = (
@@ -999,6 +1034,7 @@ def update_account(
         account.login_password = login_password
         account.anyrouter_user_id = numeric_user_id
         account.external_user_id = str(numeric_user_id)
+        account.credential_method = credential_method
         account.auth_type = new_api_auth_type
         account.auth_data = new_api_auth_data
         account.username = user_info.get("username")

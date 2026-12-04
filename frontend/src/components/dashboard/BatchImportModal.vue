@@ -1,154 +1,145 @@
 <template>
-  <UiModal v-model:show="visible" bare :width="860" :mask-closable="false">
-    <div class="batch-import-modal">
-      <div class="modal-head">
-        <div>
-          <span class="modal-code">BATCH INGEST / PIPELINE</span>
-          <h3>批量导入账号</h3>
-          <p>支持粘贴 JSON 或上传 CSV，逐条校验并返回每条结果</p>
-        </div>
-        <UiButton text @click="close">
-          <X :size="16" />
-        </UiButton>
+  <UiModal
+    v-model:show="visible"
+    title="批量导入账号"
+    :width="760"
+    :mask-closable="false"
+    :closable="!importing"
+    :close-on-esc="!importing"
+  >
+    <div class="import-form">
+      <div class="hint">
+        <Info :size="14" />
+        <span>
+          字段支持 <code>platform_id</code> / <code>platform</code>、
+          <code>group_id</code> / <code>group</code>，账号凭证字段与单个添加账号保持一致。
+          访问出口字段支持 <code>proxy_mode</code>、<code>proxy_url</code>。
+        </span>
       </div>
 
-      <div class="modal-body">
-        <div class="hint">
-          <Info :size="14" />
-          <span>
-            字段支持 <code>platform_id</code> / <code>platform</code>、
-            <code>group_id</code> / <code>group</code>，账号凭证字段与单个添加账号保持一致。
-            访问出口字段支持 <code>proxy_mode</code>、<code>proxy_url</code>。
-          </span>
+      <div class="field-grid">
+        <div class="field">
+          <label>默认平台（可选）</label>
+          <UiSelect
+            v-model:value="fallbackPlatformId"
+            :options="platformOptions"
+            size="small"
+            clearable
+            placeholder="当数据里未写 platform 时使用"
+          />
         </div>
-
-        <div class="field-grid">
-          <div class="field">
-            <label>默认平台（可选）</label>
-            <UiSelect
-              v-model:value="fallbackPlatformId"
-              :options="platformOptions"
-              size="small"
-              clearable
-              placeholder="当数据里未写 platform 时使用"
-            />
-          </div>
-          <div class="field">
-            <label>默认分组（可选）</label>
-            <UiSelect
-              v-model:value="fallbackGroupId"
-              :options="groupOptions"
-              size="small"
-              clearable
-              placeholder="当数据里未写 group 时使用"
-            />
-          </div>
-        </div>
-
-        <UiSegment v-model:value="mode" :options="[{ label: '粘贴 JSON', value: 'json' }, { label: '上传 CSV', value: 'csv' }]" />
-        <div v-show="mode === 'json'" class="tab-panel">
-            <div class="import-panel">
-              <div class="panel-headline">
-                <span>JSON 数组或 <code>{\"items\": [...]}</code> 都支持</span>
-                <UiButton text size="small" @click="fillExample">
-                  填充示例
-                </UiButton>
-              </div>
-              <UiInput
-                v-model:value="jsonText"
-                type="textarea"
-                :rows="14"
-                placeholder="[{ &quot;platform&quot;: &quot;AnyRouter&quot;, &quot;login_username&quot;: &quot;demo@example.com&quot;, &quot;login_password&quot;: &quot;secret&quot; }, { &quot;platform&quot;: &quot;某 HTTP 平台&quot;, &quot;external_user_id&quot;: &quot;user-001&quot;, &quot;auth_type&quot;: &quot;bearer&quot;, &quot;auth_data&quot;: { &quot;token&quot;: &quot;...&quot; } }]"
-              />
-            </div>
-                  </div>
-        <div v-show="mode === 'csv'" class="tab-panel">
-            <div class="import-panel">
-              <div class="upload-card">
-                <div class="upload-copy">
-                  <div class="upload-title">CSV 表头</div>
-                  <div class="upload-desc">
-                    <code>platform_id</code>, <code>platform</code>, <code>group_id</code>, <code>group</code>,
-                    <code>user_id</code>, <code>session_cookie</code>, <code>external_user_id</code>, <code>username</code>,
-                    <code>display_name</code>, <code>auth_type</code>, <code>auth_data</code>, <code>login_username</code>, <code>login_password</code>,
-                    <code>proxy_mode</code>, <code>proxy_url</code>
-                  </div>
-                </div>
-                <UiFileDrop accept=".csv,text/csv" @select="handleCsvFileChange">
-                  <UiButton size="small" type="primary">
-                    <template #icon><CloudUpload :size="14" /></template>
-                    选择 CSV
-                  </UiButton>
-                </UiFileDrop>
-              </div>
-
-              <div v-if="csvFileName" class="file-meta">
-                <span>{{ csvFileName }}</span>
-                <span>{{ csvRowCount }} 条记录</span>
-              </div>
-
-              <UiInput
-                :value="csvPreview"
-                type="textarea"
-                :rows="12"
-                readonly
-                placeholder="选择 CSV 后会在这里显示内容预览"
-              />
-            </div>
-                  </div>
-
-        <div v-if="summary" class="summary-row">
-          <div class="summary-card">
-            <span class="summary-label">总条数</span>
-            <strong>{{ summary.total }}</strong>
-          </div>
-          <div class="summary-card success">
-            <span class="summary-label">成功</span>
-            <strong>{{ summary.success_count }}</strong>
-          </div>
-          <div class="summary-card error">
-            <span class="summary-label">失败</span>
-            <strong>{{ summary.fail_count }}</strong>
-          </div>
-        </div>
-
-        <div v-if="results.length > 0" class="result-list">
-          <div
-            v-for="result in results"
-            :key="`${result.index}-${result.username || result.message}`"
-            class="result-item"
-            :class="{ success: result.success, error: !result.success }"
-          >
-            <div class="result-main">
-              <div class="result-head">
-                <span class="result-index">#{{ result.index + 1 }}</span>
-                <UiTag size="small" :type="result.success ? 'success' : 'error'" :bordered="false">
-                  {{ result.success ? '成功' : '失败' }}
-                </UiTag>
-                <span v-if="result.username" class="result-username">{{ result.username }}</span>
-              </div>
-              <div class="result-message">{{ result.message }}</div>
-            </div>
-            <div v-if="result.account_id" class="result-side">ID {{ result.account_id }}</div>
-          </div>
+        <div class="field">
+          <label>默认分组（可选）</label>
+          <UiSelect
+            v-model:value="fallbackGroupId"
+            :options="groupOptions"
+            size="small"
+            clearable
+            placeholder="当数据里未写 group 时使用"
+          />
         </div>
       </div>
 
-      <div class="modal-foot">
-        <span class="modal-status"><i></i> VALIDATION ENGINE READY</span>
-        <UiButton @click="close">关闭</UiButton>
-        <UiButton type="primary" :loading="importing" @click="handleSubmit">
-          开始导入
-        </UiButton>
+      <UiSegment v-model:value="mode" :options="[{ label: '粘贴 JSON', value: 'json' }, { label: '上传 CSV', value: 'csv' }]" />
+      <div v-show="mode === 'json'" class="tab-panel">
+        <div class="import-panel">
+          <div class="panel-headline">
+            <span>JSON 数组或 <code>{\"items\": [...]}</code> 都支持</span>
+            <UiButton text size="small" @click="fillExample">
+              填充示例
+            </UiButton>
+          </div>
+          <UiInput
+            v-model:value="jsonText"
+            type="textarea"
+            :rows="10"
+            placeholder="[{ &quot;platform&quot;: &quot;AnyRouter&quot;, &quot;login_username&quot;: &quot;demo@example.com&quot;, &quot;login_password&quot;: &quot;secret&quot; }, { &quot;platform&quot;: &quot;某 HTTP 平台&quot;, &quot;external_user_id&quot;: &quot;user-001&quot;, &quot;auth_type&quot;: &quot;bearer&quot;, &quot;auth_data&quot;: { &quot;token&quot;: &quot;...&quot; } }]"
+          />
+        </div>
+      </div>
+      <div v-show="mode === 'csv'" class="tab-panel">
+        <div class="import-panel">
+          <div class="upload-card">
+            <div class="upload-copy">
+              <div class="upload-title">CSV 表头</div>
+              <div class="upload-desc">
+                <code>platform_id</code>, <code>platform</code>, <code>group_id</code>, <code>group</code>,
+                <code>user_id</code>, <code>session_cookie</code>, <code>external_user_id</code>, <code>username</code>,
+                <code>display_name</code>, <code>auth_type</code>, <code>auth_data</code>, <code>login_username</code>, <code>login_password</code>,
+                <code>proxy_mode</code>, <code>proxy_url</code>
+              </div>
+            </div>
+            <UiFileDrop accept=".csv,text/csv" @select="handleCsvFileChange">
+              <UiButton size="small">
+                <template #icon><CloudUpload :size="14" /></template>
+                选择 CSV
+              </UiButton>
+            </UiFileDrop>
+          </div>
+
+          <div v-if="csvFileName" class="file-meta">
+            <span>{{ csvFileName }}</span>
+            <span>{{ csvRowCount }} 条记录</span>
+          </div>
+
+          <UiInput
+            :value="csvPreview"
+            type="textarea"
+            :rows="8"
+            readonly
+            placeholder="选择 CSV 后会在这里显示内容预览"
+          />
+        </div>
+      </div>
+
+      <div v-if="summary" class="summary-row">
+        <div class="summary-card">
+          <span class="summary-label">总条数</span>
+          <strong>{{ summary.total }}</strong>
+        </div>
+        <div class="summary-card success">
+          <span class="summary-label">成功</span>
+          <strong>{{ summary.success_count }}</strong>
+        </div>
+        <div class="summary-card error">
+          <span class="summary-label">失败</span>
+          <strong>{{ summary.fail_count }}</strong>
+        </div>
+      </div>
+
+      <div v-if="results.length > 0" class="result-list">
+        <div
+          v-for="result in results"
+          :key="`${result.index}-${result.username || result.message}`"
+          class="result-item"
+          :class="{ success: result.success, error: !result.success }"
+        >
+          <div class="result-main">
+            <div class="result-head">
+              <span class="result-index">#{{ result.index + 1 }}</span>
+              <UiTag size="small" :type="result.success ? 'success' : 'error'" :bordered="false">
+                {{ result.success ? '成功' : '失败' }}
+              </UiTag>
+              <span v-if="result.username" class="result-username">{{ result.username }}</span>
+            </div>
+            <div class="result-message">{{ result.message }}</div>
+          </div>
+          <div v-if="result.account_id" class="result-side">ID {{ result.account_id }}</div>
+        </div>
       </div>
     </div>
+
+    <template #footer>
+      <UiButton size="small" :disabled="importing" @click="visible = false">关闭</UiButton>
+      <UiButton size="small" type="primary" :loading="importing" @click="handleSubmit">开始导入</UiButton>
+    </template>
   </UiModal>
 </template>
 
 <script setup lang="ts">
 import { UiFileDrop, UiButton, UiInput, UiModal, UiSegment, UiSelect, UiTag } from '../../ui'
-import { computed, ref } from 'vue'
-import { CloudUpload, Info, X } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { CloudUpload, Info } from 'lucide-vue-next'
 import { accountApi } from '../../api'
 import type {
   AccountGroup,
@@ -469,10 +460,9 @@ const resetState = () => {
   importing.value = false
 }
 
-const close = () => {
-  visible.value = false
-  resetState()
-}
+watch(() => props.show, show => {
+  if (!show) resetState()
+})
 
 // UiFileDrop 直接给原生 File
 const handleCsvFileChange = async (rawFile: File) => {
@@ -539,21 +529,12 @@ const handleSubmit = async () => {
 </script>
 
 <style scoped>
-.batch-import-modal { display: flex; width: 100%; min-width: 0; min-height: 0; max-height: inherit; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--surface-overlay); box-shadow: var(--lift-4); color: var(--ink-strong); }
-.modal-head, .modal-foot { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: var(--s4); padding: 16px 20px; }
-.modal-head { border-bottom: 1px solid var(--line-faint); background: linear-gradient(to right, var(--grid-line) 1px, transparent 1px), var(--surface-inset); background-size: 18px 18px; }
-.modal-head h3 { margin: 5px 0 0; color: var(--ink-max); font-size: var(--fn-lg); font-weight: var(--weight-semibold); }
-.modal-head p { margin: 4px 0 0; color: var(--ink-muted); font-size: var(--fn-xs); }
-.modal-code, .modal-status { display: block; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; font-weight: var(--weight-semibold); letter-spacing: .1em; text-transform: uppercase; }
-.modal-body { display: flex; flex: 1; min-width: 0; min-height: 0; max-height: none; flex-direction: column; gap: 16px; padding: 20px; overflow-y: auto; overscroll-behavior: contain; }
-.modal-foot { justify-content: flex-end; border-top: 1px solid var(--line-faint); background: var(--surface-inset); }
-.modal-status { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; color: var(--ok); }
-.modal-status i { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px color-mix(in srgb, var(--ok) 55%, transparent); }
-.hint { display: flex; align-items: flex-start; gap: var(--s2); padding: 11px 13px; border: 1px solid var(--line-faint); border-left: 2px solid var(--signal-deep); border-radius: var(--r-md); background: var(--surface-inset); color: var(--ink-muted); font-size: var(--fn-xs); line-height: 1.6; }
+.import-form { display: grid; gap: 12px; min-width: 0; }
+.hint { display: flex; align-items: flex-start; gap: var(--s2); padding: 8px 10px; border: 1px solid var(--line-faint); border-left: 2px solid var(--signal-deep); border-radius: var(--r-md); background: var(--surface-inset); color: var(--ink-muted); font-size: var(--fn-xs); line-height: 1.6; }
 .hint svg { margin-top: 2px; flex: 0 0 auto; color: var(--signal-deep); }
 .hint code, .panel-headline code, .upload-desc code { font-family: var(--font-mono); color: var(--signal-deep); }
-.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.field { display: flex; flex-direction: column; gap: 7px; }
+.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.field { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
 .field label { color: var(--ink-muted); font-size: var(--fn-xs); font-weight: var(--weight-semibold); }
 .import-panel { display: flex; flex-direction: column; gap: 13px; }
 .panel-headline { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); color: var(--ink-muted); font-size: var(--fn-xs); }
@@ -563,7 +544,7 @@ const handleSubmit = async () => {
 .upload-desc { color: var(--ink-muted); font-size: var(--fn-xs); line-height: 1.6; overflow-wrap: anywhere; }
 .file-meta { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); color: var(--ink-muted); font-family: var(--font-mono); font-size: 10px; }
 .summary-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.summary-card { display: flex; min-height: 76px; flex-direction: column; justify-content: center; gap: 6px; padding: 12px 14px; border: 1px solid var(--line-faint); border-top: 2px solid var(--line); background: var(--surface-inset); }
+.summary-card { display: flex; min-width: 0; flex-direction: column; gap: 3px; padding: 8px 10px; border: 1px solid var(--line-faint); border-top: 2px solid var(--line); background: var(--surface-inset); }
 .summary-card.success { border-top-color: var(--ok); }
 .summary-card.error { border-top-color: var(--bad); }
 .summary-label { color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .1em; }
@@ -579,9 +560,7 @@ const handleSubmit = async () => {
 .result-username { color: var(--ink-strong); font-size: var(--fn-sm); font-weight: var(--weight-semibold); }
 .result-message { margin-top: 6px; color: var(--ink-muted); font-size: var(--fn-xs); line-height: 1.55; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
-  .field-grid, .summary-row { grid-template-columns: 1fr; }
+  .field-grid { grid-template-columns: 1fr; }
   .upload-card, .result-item { align-items: stretch; flex-direction: column; }
-  .modal-head, .modal-foot, .modal-body { padding-inline: 16px; }
-  .modal-status { display: none; }
 }
 </style>

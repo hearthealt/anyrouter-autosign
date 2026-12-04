@@ -20,9 +20,11 @@ from app.config import settings, SHANGHAI_TZ
 from app.services.newapi_credentials import (
     AUTH_CODE_ORIGIN_FORBIDDEN,
     AUTH_CODE_REFRESH_RACE,
+    AUTH_CODE_UPSTREAM_CHALLENGE,
     DashboardCredential,
     LegacySessionCredential,
     NewApiAuthError,
+    RefreshCredential,
     ROTATE_KEY_ACCESS_EXPIRES_AT,
     ROTATE_KEY_ACCESS_TOKEN,
     ROTATE_KEY_REFRESH_TOKEN,
@@ -952,7 +954,7 @@ class AnyRouterService:
         if not response.text.strip():
             return False, {"message": "接口返回为空"}
         if self._is_anti_crawler_challenge(response.text):
-            return False, {"message": "接口仍返回反爬挑战"}
+            return False, {"message": "接口仍返回反爬挑战", "code": AUTH_CODE_UPSTREAM_CHALLENGE}
         try:
             return True, response.json()
         except json.JSONDecodeError:
@@ -1276,6 +1278,10 @@ class AnyRouterService:
         except requests.RequestException as exc:
             raise NewApiAuthError(f"刷新令牌网络请求失败: {exc}") from exc
 
+        parsed, payload = self._parse_json_response(response, "刷新令牌响应解析失败")
+        if not parsed and payload.get("code") == AUTH_CODE_UPSTREAM_CHALLENGE:
+            raise NewApiAuthError(payload["message"], code=AUTH_CODE_UPSTREAM_CHALLENGE, status=response.status_code)
+
         if response.status_code != 200:
             code = self._extract_auth_error_code(response)
             message = "刷新令牌失败"
@@ -1283,13 +1289,13 @@ class AnyRouterService:
                 message = "刷新令牌被拒绝：请求来源校验未通过"
             raise NewApiAuthError(message, code=code, status=response.status_code)
 
-        parsed, payload = self._parse_json_response(response, "刷新令牌响应解析失败")
         if not parsed:
-            raise NewApiAuthError(payload.get("message", "刷新令牌响应解析失败"))
+            raise NewApiAuthError(payload.get("message", "刷新令牌响应解析失败"), status=response.status_code)
         if not payload.get("success"):
             raise NewApiAuthError(
                 str(payload.get("message") or "刷新令牌失败"),
                 code=str(payload.get("code") or ""),
+                status=response.status_code,
             )
 
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
@@ -1653,6 +1659,16 @@ class AnyRouterService:
             sign_api = DEFAULT_SIGN_API
         if checkin_api is None:
             checkin_api = DEFAULT_CHECKIN_API
+        credential = self._resolve_credential(session_cookie, user_id)
+        if isinstance(credential, RefreshCredential) and not credential.ensure_fresh():
+            block = credential.upstream_block
+            if block:
+                return False, {"message": str(block), "code": block.code}
+            error = credential.last_error
+            return False, {
+                "message": f"刷新登录令牌失败：{error}" if error else "无法获取有效的登录令牌",
+                "code": error.code if error else None,
+            }
         should_try_captcha_first = bool((captcha_api or "").strip())
         for attempt in range(settings.retry_times):
             if attempt > 0:
@@ -1660,7 +1676,7 @@ class AnyRouterService:
 
             session = self._get_session(proxy_mode=proxy_mode, proxy_url=proxy_url)
             cookies = self._get_cookies_with_challenge(
-                session_cookie,
+                credential,
                 user_id,
                 base_url,
                 console_url,
@@ -1668,7 +1684,7 @@ class AnyRouterService:
                 proxy_mode=proxy_mode,
                 proxy_url=proxy_url,
             )
-            headers = self._get_headers(self._resolve_credential(session_cookie, user_id), base_url, console_url)
+            headers = self._get_headers(credential, base_url, console_url)
 
             try:
                 if should_try_captcha_first:

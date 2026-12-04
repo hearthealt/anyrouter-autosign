@@ -10,6 +10,7 @@
 import sys
 import json
 import logging
+from copy import copy
 from datetime import datetime
 from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
 from pathlib import Path
@@ -17,12 +18,19 @@ from pathlib import Path
 from app.config import settings, SHANGHAI_TZ
 
 
+def format_log_timestamp(value: datetime) -> str:
+    # Old timestamps without an offset are already in local log time.
+    if value.tzinfo is not None:
+        value = value.astimezone(SHANGHAI_TZ)
+    return value.strftime("%Y-%m-%d %H:%M:%S")
+
+
 class JsonFormatter(logging.Formatter):
     """JSON 格式化器"""
 
     def format(self, record: logging.LogRecord) -> str:
         log_data = {
-            "timestamp": datetime.now(SHANGHAI_TZ).isoformat(),
+            "timestamp": format_log_timestamp(datetime.fromtimestamp(record.created, SHANGHAI_TZ)),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
@@ -60,11 +68,15 @@ class ColoredFormatter(logging.Formatter):
     RESET = "\033[0m"
 
     def format(self, record: logging.LogRecord) -> str:
-        # 添加颜色
+        # Do not leak console colors to file handlers sharing this record.
+        record = copy(record)
         color = self.COLORS.get(record.levelname, self.RESET)
         record.levelname = f"{color}{record.levelname}{self.RESET}"
 
         return super().format(record)
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        return format_log_timestamp(datetime.fromtimestamp(record.created, SHANGHAI_TZ))
 
 
 class ContextLogger(logging.LoggerAdapter):
@@ -114,8 +126,7 @@ def setup_logging() -> None:
     else:
         # 开发模式使用彩色格式
         console_formatter = ColoredFormatter(
-            "%(asctime)s [%(levelname)s] %(name)s - %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S"
+            "%(asctime)s [%(levelname)s] %(name)s - %(message)s"
         )
         console_handler.setFormatter(console_formatter)
 

@@ -2,10 +2,7 @@
   <UiLoading :show="loading">
     <div class="settings-pane">
       <div class="pane-head">
-        <div class="pane-heading">
-          <div class="pane-title"><DatabaseBackup :size="15" />数据备份</div>
-          <div class="pane-desc">导出或导入系统数据，用于迁移或恢复</div>
-        </div>
+        <h2 class="pane-title">数据备份</h2>
       </div>
 
       <div class="backup-stats">
@@ -80,7 +77,7 @@
 <script setup lang="ts">
 import { UiFileDrop, UiButton, UiCheckbox, UiLoading } from '../../ui'
 import { ref, onMounted, watch } from 'vue'
-import { CloudUpload, DatabaseBackup, Download, Info } from 'lucide-vue-next'
+import { CloudUpload, Download, Info } from 'lucide-vue-next'
 import { backupApi } from '../../api'
 import { getToken } from '../../utils/auth'
 import { apiError } from '../../utils/apiError'
@@ -169,40 +166,20 @@ onMounted(load)
 <style scoped>
 .backup-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: var(--s3);
-}
-
-.stat-item {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 13px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 154px), 1fr));
+  gap: 8px 16px;
+  padding: 9px 12px;
   border: 1px solid var(--line-faint);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
   background: var(--surface-inset);
 }
-
-.stat-value {
-  color: var(--ink-max);
-  font-family: var(--font-display);
-  font-size: var(--fn-2xl);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--track-tight);
-  line-height: 1;
-}
-
-.stat-label {
-  color: var(--ink-faint);
-  font-size: var(--fn-2xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--track-caps);
-  text-transform: uppercase;
-}
+.stat-item { display: flex; flex-direction: row-reverse; align-items: baseline; justify-content: space-between; gap: 8px; }
+.stat-value { color: var(--ink-max); font-size: var(--fn-md); font-weight: 650; }
+.stat-label { color: var(--ink-muted); font-size: var(--fn-sm); }
 
 .backup-actions {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: var(--s3);
 }
 

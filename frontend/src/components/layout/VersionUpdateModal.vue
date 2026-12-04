@@ -3,6 +3,7 @@
     :show="show"
     bare
     :width="560"
+    aria-label="版本与更新"
     :mask-closable="!updating"
     :close-on-esc="!updating"
     @update:show="(value: boolean) => emit('update:show', value)"
@@ -25,13 +26,7 @@
 
       <template v-else>
         <div class="modal-head">
-          <div class="modal-title-wrap">
-            <div class="modal-icon"><Info :size="18" /></div>
-            <div>
-              <h3>版本信息</h3>
-              <p>检查正式发布版本并直接更新</p>
-            </div>
-          </div>
+          <h2>版本与更新</h2>
           <UiButton text aria-label="关闭" @click="close">
             <template #icon><X :size="18" /></template>
           </UiButton>
@@ -41,7 +36,7 @@
           <div class="version-grid">
             <div class="version-row">
               <span class="row-label">当前版本</span>
-              <span class="version-value mono">{{ currentTag || '加载中…' }}</span>
+              <span class="version-value mono">{{ currentTag || (versionStore.loading ? '加载中…' : '—') }}</span>
             </div>
             <div class="version-row">
               <span class="row-label">最新正式版本</span>
@@ -55,7 +50,7 @@
             <CloudDownload :size="16" />
             <span>发现新版本 {{ latestTag }}</span>
           </div>
-          <div v-else-if="checked && !latestError" class="release-badge is-latest">
+          <div v-else-if="checked && !checking && !latestError" class="release-badge is-latest">
             <CircleCheck :size="16" />
             <span>当前已是最新正式版本</span>
           </div>
@@ -67,9 +62,9 @@
         </div>
 
         <div class="modal-footer">
-          <ExternalLink :href="version?.changelog_url" label="在 GitHub 查看完整日志" />
+          <ExternalLink v-if="version?.changelog_url" :href="version.changelog_url" label="在 GitHub 查看完整日志" />
           <div class="footer-actions">
-            <UiButton size="small" :loading="checking" @click="checkLatest(true)">
+            <UiButton size="small" :loading="checking" @click="checkLatest">
               <template #icon><CloudDownload :size="14" /></template>
               检查更新
             </UiButton>
@@ -93,10 +88,6 @@
                 @positive-click="confirmUpdate"
               />
             </template>
-            <UiButton v-else size="small" disabled>
-              <template #icon><RefreshCw :size="14" /></template>
-              更新并重启
-            </UiButton>
           </div>
         </div>
       </template>
@@ -106,14 +97,13 @@
 
 <script setup lang="ts">
 import { UiButton, UiLoading, UiModal } from '../../ui'
-import { computed, ref, watch } from 'vue'
-import { CircleCheck, CloudDownload, Info, RefreshCw, X } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { CircleCheck, CloudDownload, RefreshCw, X } from 'lucide-vue-next'
 import ExternalLink from '../common/ExternalLink.vue'
 import { useVersionStore } from '../../stores'
-import { apiError } from '../../utils/apiError'
 import { useSystemUpdate } from '../../composables/useSystemUpdate'
 
-const props = defineProps<{ show: boolean }>()
+defineProps<{ show: boolean }>()
 const emit = defineEmits<{ (e: 'update:show', value: boolean): void }>()
 
 const versionStore = useVersionStore()
@@ -128,7 +118,6 @@ const {
   reloadPage
 } = useSystemUpdate()
 
-const loading = computed(() => versionStore.loading)
 const checking = computed(() => versionStore.checking)
 const checked = computed(() => versionStore.checked)
 const version = computed(() => versionStore.info)
@@ -144,18 +133,8 @@ const confirmUpdate = () => {
   void doUpdate()
 }
 
-const load = async () => {
-  try {
-    await versionStore.loadVersion()
-  } catch (e) {
-    window.$notify(apiError(e, '获取版本信息失败'), 'error')
-  }
-}
-
-const checkLatest = async (notify = false) => {
+const checkLatest = async () => {
   await versionStore.checkLatest()
-
-  if (!notify) return
 
   if (versionStore.error) {
     window.$notify(versionStore.error, 'warning')
@@ -172,15 +151,6 @@ const close = () => {
   emit('update:show', false)
 }
 
-watch(
-  () => props.show,
-  async (visible) => {
-    if (!visible) return
-    if (!versionStore.info && !loading.value) await load()
-    if (!versionStore.checked && !checking.value) await checkLatest()
-  },
-  { immediate: true }
-)
 </script>
 
 <style scoped>
@@ -212,35 +182,11 @@ watch(
   border-bottom: 1px solid var(--border-color-light);
 }
 
-.modal-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-3);
-  min-width: 0;
-}
-
-.modal-icon {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  flex-shrink: 0;
-  border-radius: var(--radius-sm);
-  background: var(--primary-color-light);
-  color: var(--primary-color);
-}
-
-.modal-head h3 {
+.modal-head h2 {
   margin: 0;
-  font-size: var(--text-md);
-  font-weight: var(--font-semibold);
-  color: var(--text-primary);
-}
-
-.modal-head p {
-  margin: 3px 0 0;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  font-size: 17px;
+  font-weight: var(--weight-semibold);
+  color: var(--ink-max);
 }
 
 .modal-body {
@@ -345,8 +291,9 @@ watch(
 
 .footer-actions {
   display: flex;
-  flex-shrink: 0;
+  flex-wrap: wrap;
   gap: var(--spacing-2);
+  margin-inline-start: auto;
 }
 
 .update-state {
@@ -355,7 +302,6 @@ watch(
   align-items: center;
   gap: var(--spacing-3);
   width: 100%;
-  min-height: 220px;
   box-sizing: border-box;
   padding: var(--spacing-6);
   text-align: center;

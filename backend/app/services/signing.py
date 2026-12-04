@@ -111,6 +111,7 @@ def execute_account_sign(account_id: int) -> Dict[str, Any]:
                 "success": False,
                 "already_signed": False,
                 "message": result.get("message", "签到失败"),
+                "code": result.get("code"),
                 "reward_quota": 0,
                 "reward_display": result.get("reward_display"),
                 "reward_unit": result.get("reward_unit") or reward_unit,

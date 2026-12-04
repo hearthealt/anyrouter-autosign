@@ -113,6 +113,7 @@ def _migrate_adapter_schema():
     })
     _add_missing_columns("accounts", {
         "external_user_id": "VARCHAR(255)",
+        "credential_method": "VARCHAR(30)",
         "auth_type": "VARCHAR(30)",
         "auth_data": "TEXT",
     })

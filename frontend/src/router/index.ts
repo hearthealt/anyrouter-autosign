@@ -13,6 +13,10 @@ const UiLab = () => import('../views/UiLab.vue')
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition
+    if (to.path !== from.path) return { top: 0 }
+  },
   routes: [
     {
       path: '/login',
@@ -68,7 +72,8 @@ const router = createRouter({
       ...(import.meta.env.DEV
         ? { path: '/ui-lab', name: 'ui-lab', component: UiLab, meta: { requiresAuth: false } }
         : { path: '/ui-lab', redirect: '/' }),
-    }
+    },
+    { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('../views/NotFound.vue') }
   ]
 })
 

@@ -12,6 +12,7 @@ from app.models import Account
 from app.services.anrouter import anrouter_service
 from app.services.newapi_credentials import (
     DashboardCredential,
+    RefreshCredential,
     ROTATE_KEY_ACCESS_EXPIRES_AT,
     ROTATE_KEY_ACCESS_TOKEN,
     ROTATE_KEY_REFRESH_TOKEN,
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 # executor 第一个参数历史上是 session cookie 字符串，现在统一传凭证对象。
 # 保留宽松签名，避免破坏既有的 12 处 lambda 调用点。
 AccountExecutor = Callable[[Any, str, Dict[str, str]], Tuple[bool, Dict[str, Any]]]
+
+NEW_API_CREDENTIAL_METHODS = {"none", SCHEME_PAT, SCHEME_REFRESH}
 
 AUTH_FAILURE_KEYWORDS = (
     "login",
@@ -75,6 +78,17 @@ def has_login_credentials_values(login_username: Optional[str], login_password: 
 def has_login_credentials(account: Account) -> bool:
     """判断账号是否支持自动登录刷新。"""
     return has_login_credentials_values(account.login_username, account.login_password)
+
+
+def get_new_api_credential_method(account: Account) -> str:
+    """返回保存的选择；旧数据没有来源记录时，优先把有登录密码的 JWT 视为自动获取。"""
+    if account.credential_method in NEW_API_CREDENTIAL_METHODS:
+        return account.credential_method
+    if account.auth_type == SCHEME_PAT:
+        return SCHEME_PAT
+    if account.auth_type == SCHEME_REFRESH and not has_login_credentials(account):
+        return SCHEME_REFRESH
+    return "none"
 
 
 def load_auth_data(account: Account) -> Dict[str, Any]:
@@ -136,6 +150,7 @@ def build_account_credential(
         user_id=str(user_id) if user_id else None,
         refresher=refresher,
         on_rotate=on_rotate,
+        account_id=account.id,
     )
 
 
@@ -266,6 +281,8 @@ def persist_login_result(
         )
         # PAT 与 refresh 互斥：切到 refresh 方案时清掉可能残留的 PAT
         auth_data.pop("token", None)
+        if account.credential_method is None:
+            account.credential_method = get_new_api_credential_method(account)
         account.auth_type = SCHEME_REFRESH
         account.auth_data = dump_auth_data(auth_data)
         # 新版没有 session cookie；旧 SQLite 表可能仍有 NOT NULL 约束。
@@ -390,6 +407,10 @@ def execute_with_session_refresh(
 
     message = result.get("message") if isinstance(result, dict) else None
     result_success = result.get("success") if isinstance(result, dict) else None
+    if not request_success or result_success is False:
+        block = credential.upstream_block if isinstance(credential, RefreshCredential) else None
+        if block and not credential.has_valid_access_token:
+            return False, {"message": str(block), "code": block.code}
     auth_failed = (
         not credential.is_usable
         or (request_success and result_success is False and is_auth_failure_message(message))
@@ -402,6 +423,11 @@ def execute_with_session_refresh(
     # 1) 凭证自愈：refresh 方案在这里换新 JWT 并把轮换值落盘
     if not credential.needs_relogin and credential.handle_unauthorized():
         return executor(credential, user_id, platform_config)
+
+    # A blocked refresh is not a signal to retry with account passwords.
+    block = credential.upstream_block if isinstance(credential, RefreshCredential) else None
+    if block:
+        return False, {"message": str(block), "code": block.code}
 
     # 2) 自愈无门 → 回落账号密码重登
     if not has_login_credentials(account):

@@ -1,12 +1,3 @@
-/**
- * 锚定浮层定位 —— popover / tooltip / dropdown / select / date-picker 共用。
- *
- * 不引第三方定位库。核心就三件事：算位置、越界翻面、贴边收拢。
- * 全项目的浮层定位逻辑只在这里，出 bug 也只可能出在这一处。
- *
- * 浮层渲染在 body 下（Teleport），用 fixed 定位，所以坐标直接用视口坐标，
- * 不需要处理祖先的 transform / overflow。
- */
 import { onScopeDispose, ref, type Ref } from 'vue'
 
 export type Placement =
@@ -17,150 +8,132 @@ export type Placement =
 
 export interface AnchoredOptions {
   placement?: Placement
-  /** 锚点与浮层的间距 */
   offset?: number
-  /** 贴边时与视口保留的边距 */
   padding?: number
-  /** 是否把浮层最小宽度对齐锚点宽度（select 需要） */
   matchWidth?: boolean
+  /** Keep a scrollable popup on one side of its trigger when there is room. */
+  limitHeight?: boolean
+  maxHeight?: number
 }
+
+interface Size { width: number; height: number }
+type AnchorRect = Pick<DOMRect, 'top' | 'right' | 'bottom' | 'left' | 'width' | 'height'>
 
 export interface LayerPosition {
   top: number
   left: number
-  /** 实际采用的位置（可能因翻面与请求的不同），用于箭头方向和入场动画方向 */
   placement: Placement
+  maxHeight: number
   minWidth?: number
 }
 
-function basePlacement(placement: Placement): 'top' | 'bottom' | 'left' | 'right' {
-  return placement.split('-')[0] as 'top' | 'bottom' | 'left' | 'right'
-}
+const opposite = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' } as const
 
-function flip(placement: Placement): Placement {
-  const [base, align] = placement.split('-')
-  const opposite = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[base] ?? 'bottom'
-  return (align ? `${opposite}-${align}` : opposite) as Placement
-}
+type Side = keyof typeof opposite
 
-function computeFor(
-  placement: Placement,
-  anchor: DOMRect,
-  layer: { width: number; height: number },
-  offset: number,
-): { top: number; left: number } {
-  const base = basePlacement(placement)
-  const align = placement.split('-')[1]
-  let top = 0
-  let left = 0
-
-  if (base === 'top' || base === 'bottom') {
-    top = base === 'top' ? anchor.top - layer.height - offset : anchor.bottom + offset
-    if (align === 'start') left = anchor.left
-    else if (align === 'end') left = anchor.right - layer.width
-    else left = anchor.left + (anchor.width - layer.width) / 2
-  } else {
-    left = base === 'left' ? anchor.left - layer.width - offset : anchor.right + offset
-    if (align === 'start') top = anchor.top
-    else if (align === 'end') top = anchor.bottom - layer.height
-    else top = anchor.top + (anchor.height - layer.height) / 2
+/** Resolve the main axis first; nudge on the cross axis without forcing a flip. */
+export function resolveLayerPosition(
+  anchor: AnchorRect,
+  layer: Size,
+  viewport: Size,
+  { placement = 'bottom-start', offset = 6, padding = 8, matchWidth = false, limitHeight = false, maxHeight: heightLimit = Infinity }: AnchoredOptions = {},
+): LayerPosition {
+  const [preferred, align] = placement.split('-') as [Side, ('start' | 'end')?]
+  const vertical = preferred === 'top' || preferred === 'bottom'
+  const viewportWidth = Math.max(0, viewport.width - 2 * padding)
+  const viewportHeight = Math.max(0, viewport.height - 2 * padding)
+  const naturalHeight = Math.min(layer.height, heightLimit, viewportHeight)
+  const minWidth = matchWidth ? Math.min(anchor.width, viewportWidth) : undefined
+  const width = Math.min(Math.max(layer.width, minWidth ?? 0), viewportWidth)
+  const free = {
+    top: anchor.top - padding - offset,
+    bottom: viewport.height - padding - anchor.bottom - offset,
+    left: anchor.left - padding - offset,
+    right: viewport.width - padding - anchor.right - offset,
   }
+  const desired = vertical ? naturalHeight : width
+  const alternate = opposite[preferred]
+  const side = free[preferred] < desired && free[alternate] > free[preferred] ? alternate : preferred
+  // On very short screens, allow overlap rather than hiding almost all of the popup.
+  const maxHeight = limitHeight && vertical && free[side] >= Math.min(112, naturalHeight)
+    ? Math.min(viewportHeight, free[side], heightLimit) : Math.min(viewportHeight, heightLimit)
+  const height = Math.min(naturalHeight, maxHeight)
+  const alignStart = (start: number, end: number, length: number) =>
+    align === 'start' ? start : align === 'end' ? end - length : (start + end - length) / 2
+  const left = vertical ? alignStart(anchor.left, anchor.right, width)
+    : side === 'left' ? anchor.left - width - offset : anchor.right + offset
+  const top = vertical ? (side === 'top' ? anchor.top - height - offset : anchor.bottom + offset)
+    : alignStart(anchor.top, anchor.bottom, height)
+  const clamp = (value: number, boundary: number) => Math.round(Math.min(Math.max(padding, value), Math.max(padding, boundary)))
 
-  return { top, left }
+  return {
+    left: clamp(left, viewport.width - width - padding),
+    top: clamp(top, viewport.height - height - padding),
+    placement: (align ? `${side}-${align}` : side) as Placement,
+    maxHeight: Math.floor(maxHeight),
+    minWidth: minWidth === undefined ? undefined : Math.floor(minWidth),
+  }
 }
 
-function fitsInViewport(
-  pos: { top: number; left: number },
-  layer: { width: number; height: number },
-  padding: number,
-): boolean {
-  return (
-    pos.top >= padding &&
-    pos.left >= padding &&
-    pos.top + layer.height <= window.innerHeight - padding &&
-    pos.left + layer.width <= window.innerWidth - padding
-  )
-}
-
-/**
- * 返回一个响应式位置和一个 `update()`。
- *
- * 打开浮层后要先让它渲染出来（拿到真实尺寸）再调 `update()`，
- * 否则测不到高度就没法正确翻面 —— 调用方通常在 `nextTick` 里调。
- */
 export function useAnchoredLayer(
   anchorRef: Ref<HTMLElement | null | undefined>,
   layerRef: Ref<HTMLElement | null | undefined>,
   options: AnchoredOptions = {},
 ) {
-  const { placement: preferred = 'bottom-start', offset = 6, padding = 8, matchWidth = false } = options
-
-  const position = ref<LayerPosition>({ top: 0, left: 0, placement: preferred })
+  const position = ref<LayerPosition>({ top: 0, left: 0, placement: options.placement ?? 'bottom-start', maxHeight: 0 })
+  const positioned = ref(false)
   let raf = 0
+  let observer: ResizeObserver | undefined
+  let bound = false
 
   function measure() {
     const anchor = anchorRef.value
     const layer = layerRef.value
     if (!anchor || !layer) return
 
-    const anchorRect = anchor.getBoundingClientRect()
-    const size = { width: layer.offsetWidth, height: layer.offsetHeight }
-
-    // 先试首选位置，放不下就翻到对面；对面也放不下就用首选并靠贴边收拢兜底
-    let used = preferred
-    let pos = computeFor(used, anchorRect, size, offset)
-    if (!fitsInViewport(pos, size, padding)) {
-      const flipped = flip(preferred)
-      const flippedPos = computeFor(flipped, anchorRect, size, offset)
-      if (fitsInViewport(flippedPos, size, padding)) {
-        used = flipped
-        pos = flippedPos
-      }
-    }
-
-    // 贴边收拢：保证浮层始终完整可见
-    pos.left = Math.min(Math.max(pos.left, padding), Math.max(padding, window.innerWidth - size.width - padding))
-    pos.top = Math.min(Math.max(pos.top, padding), Math.max(padding, window.innerHeight - size.height - padding))
-
-    position.value = {
-      top: Math.round(pos.top),
-      left: Math.round(pos.left),
-      placement: used,
-      minWidth: matchWidth ? Math.round(anchorRect.width) : undefined,
-    }
+    const frame = document.documentElement
+    position.value = resolveLayerPosition(anchor.getBoundingClientRect(), {
+      width: layer.offsetWidth,
+      // Scrollable menus report their full content even while height-limited.
+      height: options.limitHeight
+        ? layer.scrollHeight + layer.offsetHeight - layer.clientHeight
+        : layer.offsetHeight,
+    }, { width: frame.clientWidth, height: frame.clientHeight }, options)
+    positioned.value = true
   }
 
   function update() {
-    if (raf) cancelAnimationFrame(raf)
+    if (!bound || raf) return
     raf = requestAnimationFrame(() => {
       raf = 0
       measure()
     })
   }
 
-  let bound = false
-
-  /** 开始跟随滚动与尺寸变化。浮层打开时调。 */
   function track() {
     if (bound) return
     bound = true
-    // capture 模式：任意祖先滚动都要跟，不只是 window
     window.addEventListener('scroll', update, true)
     window.addEventListener('resize', update)
-    update()
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(update)
+      if (anchorRef.value) observer.observe(anchorRef.value)
+      if (layerRef.value) observer.observe(layerRef.value)
+    }
+    measure()
   }
 
-  /** 停止跟随。浮层关闭时调。 */
   function untrack() {
     if (!bound) return
     bound = false
     window.removeEventListener('scroll', update, true)
     window.removeEventListener('resize', update)
+    observer?.disconnect()
+    observer = undefined
     if (raf) cancelAnimationFrame(raf)
     raf = 0
   }
 
   onScopeDispose(untrack)
-
-  return { position, update, track, untrack }
+  return { position, positioned, update, track, untrack }
 }

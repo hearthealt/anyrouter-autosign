@@ -25,6 +25,7 @@ from app.models import (
     User,
 )
 from app.schemas import ApiResponse
+from app.services.account_session import NEW_API_CREDENTIAL_METHODS
 from app.services.audit import log_action
 from app.services.newapi_credentials import SCHEME_REFRESH
 from app.utils.platform import (
@@ -192,6 +193,7 @@ def account_export_data(account: Account, include_credentials: bool) -> dict[str
         "display_name": account.display_name,
         "note": account.note,
         "proxy_mode": (account.proxy_mode or "direct") if include_credentials else "direct",
+        "credential_method": account.credential_method,
         "auth_type": account.auth_type,
         "is_active": account.is_active,
         "health_status": account.health_status,
@@ -548,14 +550,24 @@ async def import_backup(
             if adapter_type == ADAPTER_TYPE_HTTP:
                 account_values.update({
                     "external_user_id": imported_external_id,
+                    "credential_method": None,
                     "auth_type": auth_type,
                     "auth_data": auth_data,
                     "anyrouter_user_id": None,
                 })
             else:
+                if existing and not credentials_included:
+                    credential_method = existing.credential_method
+                else:
+                    credential_method = item.get("credential_method")
+                    if credential_method is not None and (
+                        not isinstance(credential_method, str) or credential_method not in NEW_API_CREDENTIAL_METHODS
+                    ):
+                        raise HTTPException(status_code=400, detail=f"账号 {old_id} 的凭证方式无效")
                 account_values.update({
                     "anyrouter_user_id": imported_user_id,
                     "external_user_id": imported_external_id,
+                    "credential_method": credential_method,
                     "auth_type": auth_type,
                     "auth_data": auth_data,
                 })

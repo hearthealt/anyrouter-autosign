@@ -143,6 +143,9 @@ function go(next: number) {
 .pager__controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
   gap: 2px;
 }
 
@@ -179,4 +182,10 @@ function go(next: number) {
 }
 
 .pager__size { width: 104px; }
+@media (max-width: 640px) {
+  .pager { gap: 5px 8px; }
+  .pager__controls :deep(.ui-btn), .pager__page { min-height: 36px; min-width: 30px; }
+  .pager__page.is-gap { min-width: 16px; padding-inline: 1px; }
+  .pager__size :deep(.ui-select__field) { min-height: 34px; }
+}
 </style>

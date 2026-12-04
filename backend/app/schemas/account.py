@@ -72,6 +72,7 @@ class AccountResponse(BaseModel):
     login_username: Optional[str] = None
     has_login_credentials: bool = False
     external_user_id: Optional[str] = None
+    credential_method: Optional[str] = None
     auth_type: Optional[str] = None
     has_auth_data: bool = False
     proxy_mode: str = "direct"

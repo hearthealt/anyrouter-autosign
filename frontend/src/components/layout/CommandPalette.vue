@@ -59,13 +59,13 @@
 import { UiModal } from '../../ui'
 import { ref, computed, watch, nextTick, type Component } from 'vue'
 import { useRouter } from 'vue-router'
-import { Activity, ArrowDown, ArrowUp, Clock, CornerDownLeft, LayoutDashboard, Plus, RefreshCw, Search, Server, Settings, Users, Zap } from 'lucide-vue-next'
+import { Activity, ArrowDown, ArrowUp, Clock, CornerDownLeft, LayoutDashboard, Plus, Search, Server, Settings, Users, Zap } from 'lucide-vue-next'
 import { accountApi, platformApi, signApi } from '../../api'
 import type { Account, Platform, SignLog } from '../../types'
 import { apiError } from '../../utils/apiError'
 
 type CommandActionId =
-  | 'refresh' | 'add-account' | 'batch-sign' | 'health-check-all'
+  | 'add-account' | 'batch-sign' | 'health-check-all'
   | 'open-dashboard' | 'open-logs' | 'open-platforms' | 'open-settings'
 
 type CommandItemKind = 'action' | 'account' | 'platform' | 'log'
@@ -143,7 +143,6 @@ const buildLocalDateParam = (value: string) => {
 }
 
 const actionCatalog: CommandActionItem[] = [
-  { id: 'refresh', title: '刷新当前视图', subtitle: '重新请求当前页面数据', icon: RefreshCw, actionId: 'refresh', keywords: ['refresh', 'reload', '刷新', '重新加载'] },
   { id: 'add-account', title: '添加账号', subtitle: '跳转到账号页继续新增', icon: Plus, actionId: 'add-account', keywords: ['add account', 'account', '账号', '添加'] },
   { id: 'batch-sign', title: '一键签到', subtitle: '对全部启用账号执行签到', icon: Zap, actionId: 'batch-sign', keywords: ['sign', 'batch sign', '签到', '一键'] },
   { id: 'health-check-all', title: '批量健康检查', subtitle: '检查全部账号的当前凭证状态', icon: Activity, actionId: 'health-check-all', keywords: ['health', 'check', '健康检查', '健康'] },
@@ -281,8 +280,6 @@ const executeCommand = async (command: CommandActionId) => {
       return
     }
 
-    close()
-    emit('request-refresh')
   } catch (e) {
     window.$notify(apiError(e, '命令执行失败'), 'error')
   }

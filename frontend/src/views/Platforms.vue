@@ -1,53 +1,46 @@
 <template>
-  <div class="platforms-page">
-    <section class="page-toolbar platforms-toolbar" aria-label="平台操作">
-      <div class="page-toolbar__summary">
-        <span class="page-toolbar__label"><Server :size="15" /> 平台网络</span>
-        <div class="filter-meta page-toolbar__meta">
-          <span>平台 <strong>{{ pagination.itemCount }}</strong></span>
-          <span>关联账号 <strong>{{ totalAccounts }}</strong></span>
-          <span>默认路由 <strong>{{ defaultPlatform?.name || '未设置' }}</strong></span>
-        </div>
-      </div>
-      <div class="page-toolbar__actions">
-        <UiButton size="small" :loading="loading" @click="loadPlatforms(pagination.page)">
+  <div class="platforms-page list-page">
+    <header class="work-heading">
+      <h1>平台管理</h1>
+      <div class="work-actions">
+        <UiButton :loading="loading" @click="loadPlatforms(pagination.page)">
           <template #icon><RefreshCw :size="14" /></template>
-          刷新网络
+          刷新
         </UiButton>
-        <UiButton size="small" type="primary" @click="showCreateModal">
+        <UiButton type="primary" @click="showCreateModal">
           <template #icon><Plus :size="14" /></template>
           添加平台
         </UiButton>
       </div>
-    </section>
+    </header>
 
-    <section class="platforms-console control-strip">
-      <div class="console-topline"><div><span class="console-code mono">ROUTE QUERY / 05—A</span><strong>节点检索</strong></div><span class="console-live"><span></span> CONFIGURATION SURFACE</span></div>
-      <div class="filter-strip">
-        <UiInput
-          v-model:value="searchKeyword"
-          size="small"
-          clearable
-          placeholder="搜索平台名称或 Base URL"
-          class="filter-search search-input"
-          @keyup.enter="loadPlatforms(1)"
-          @clear="loadPlatforms(1)"
-        >
-          <template #prefix><Search :size="14" /></template>
-        </UiInput>
-        <div class="filter-actions">
-          <UiButton size="small" :loading="loading" @click="loadPlatforms(1)">
-            <template #icon><Search :size="14" /></template>
-            查询节点
-          </UiButton>
+    <section class="platforms-card work-panel" aria-label="平台列表">
+      <div class="list-toolbar">
+        <div class="list-filters platform-filters" role="search" aria-label="查找平台">
+          <UiInput
+            v-model:value="searchKeyword"
+            size="small"
+            clearable
+            placeholder="搜索平台名称或网址"
+            aria-label="搜索平台名称或网址"
+            class="list-filter list-filter--search"
+          >
+            <template #prefix><Search :size="14" /></template>
+          </UiInput>
         </div>
+        <span v-if="!loadError" class="list-summary" aria-live="polite" :aria-busy="loading">
+          <span>{{ searchKeyword.trim() ? '匹配' : '共' }} <strong>{{ pagination.itemCount }}</strong> 个平台</span>
+        </span>
       </div>
-    </section>
-    <div class="platforms-card data-surface">
-      <div v-if="loading || platforms.length > 0" class="table-wrap">
+      <div v-if="loadError && !loading" class="empty-state" role="status">
+        <div class="empty-title">{{ loadError }}</div>
+        <UiButton size="small" @click="loadPlatforms(failedPage)">重试</UiButton>
+      </div>
+      <div v-else-if="loading || platforms.length > 0" class="table-wrap">
         <DataGrid
           :columns="columns"
           :data="platforms"
+          :compact="{ title: 'name', preview: ['accounts_count', 'base_url'], actions: 'actions' }"
           :row-key="getPlatformRowKey"
           :loading="loading"
           :pagination="false"
@@ -58,229 +51,218 @@
       </div>
       <div v-else class="empty-state">
         <Server :size="32" />
-        <div class="empty-title">还没有平台</div>
-        <div class="empty-desc">可以添加 New API 兼容站点，或配置任意 HTTP 签到接口</div>
-        <UiButton size="small" type="primary" @click="showCreateModal">
+        <div class="empty-title">{{ searchKeyword.trim() ? '没有匹配的平台' : '还没有平台' }}</div>
+        <UiButton v-if="searchKeyword.trim()" size="small" @click="searchKeyword = ''">清除搜索</UiButton>
+        <UiButton v-else size="small" type="primary" @click="showCreateModal">
           <template #icon><Plus :size="14" /></template>
-          创建平台
+          添加平台
         </UiButton>
       </div>
 
-      <div v-if="pagination.itemCount > 0" class="pagination-wrap">
+      <div v-if="pagination.itemCount > 0 && !loadError" class="pagination-wrap">
         <UiPagination
           v-model:page="pagination.page"
           v-model:page-size="pagination.pageSize"
           :item-count="pagination.itemCount"
           :page-sizes="pagination.pageSizes"
-          show-size-picker
-          size="small"
+          :show-total="false"
+          :disabled="loading"
           @update:page="handlePageChange"
           @update:page-size="handlePageSizeChange"
         />
       </div>
-    </div>
+    </section>
 
-    <UiModal v-model:show="modalVisible" bare :width="940" :mask-closable="false">
-      <div class="edit-modal">
-        <div class="modal-head">
-          <h3>{{ editingPlatform ? '编辑平台' : '添加平台' }}</h3>
-          <UiButton text @click="modalVisible = false">
-            <X :size="16" />
-          </UiButton>
-        </div>
-
-        <div class="modal-body">
-          <div class="platform-form">
-            <section class="form-section">
-              <div class="form-section-title">基础信息</div>
-              <div class="form-grid base-grid">
-                <label class="field">
-                  <span class="field-label">平台名称 <span class="required">*</span></span>
-                  <UiInput v-model:value="formData.name" size="small" placeholder="如：示例签到站" />
-                </label>
-                <label class="field">
-                  <span class="field-label">Base URL <span class="required">*</span></span>
-                  <UiInput v-model:value="formData.base_url" size="small" placeholder="https://example.com" />
-                </label>
-                <label class="field">
-                  <span class="field-label">适配器 <span class="required">*</span></span>
-                  <UiSelect v-model:value="formData.adapter_type" size="small" :options="adapterOptions" />
-                </label>
-              </div>
-              <div class="form-help">
-                Base URL 仅填写协议和站点地址；接口必须使用以 <code>/</code> 开头的相对路径。
-              </div>
-            </section>
-
-            <template v-if="formData.adapter_type === 'new_api'">
-              <section class="form-section">
-                <div class="form-section-title">New API 签到</div>
-                <div class="form-grid endpoint-grid">
-                  <label class="field">
-                  <span class="field-label">签到方式</span>
-                    <UiSelect v-model:value="formData.sign_mode" size="small" :options="signModeOptions" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">签到接口</span>
-                    <UiInput v-model:value="formData.sign_api" size="small" :placeholder="DEFAULT_SIGN_API" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">签到记录</span>
-                    <UiInput v-model:value="formData.checkin_api" size="small" placeholder="/api/user/checkin" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">验证码</span>
-                    <UiInput v-model:value="formData.captcha_api" size="small" placeholder="可选" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">用户信息</span>
-                    <UiInput v-model:value="formData.user_api" size="small" placeholder="/api/user/self" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">控制台</span>
-                    <UiInput v-model:value="formData.console_url" size="small" placeholder="/console" />
-                  </label>
-                </div>
-              </section>
-
-              <section class="form-section">
-                <div class="form-section-title">New API 扩展接口</div>
-                <div class="form-grid endpoint-grid">
-                  <label class="field">
-                  <span class="field-label">模型列表</span>
-                    <UiInput v-model:value="formData.models_api" size="small" placeholder="/api/user/models" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">平台分组</span>
-                    <UiInput v-model:value="formData.groups_api" size="small" placeholder="/api/user/self/groups" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">Token</span>
-                    <UiInput v-model:value="formData.token_api" size="small" placeholder="/api/token/" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">系统状态</span>
-                    <UiInput v-model:value="formData.status_api" size="small" placeholder="/api/status" />
-                  </label>
-                </div>
-              </section>
-            </template>
-
-            <template v-else>
-              <section class="form-section">
-                <div class="form-section-title">HTTP 请求</div>
-                <div class="form-grid request-grid">
-                  <label class="field">
-                  <span class="field-label">请求方法</span>
-                    <UiSelect v-model:value="formData.http_method" size="small" :options="httpMethodOptions" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">签到路径</span>
-                    <UiInput v-model:value="formData.http_path" size="small" placeholder="/api/checkin" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">请求体类型</span>
-                    <UiSelect v-model:value="formData.http_body_type" size="small" :options="bodyTypeOptions" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">超时（秒）</span>
-                    <UiNumberInput v-model:value="formData.http_timeout" size="small" :min="1" :max="120" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">最大重定向</span>
-                    <UiNumberInput v-model:value="formData.http_max_redirects" size="small" :min="0" :max="5" :disabled="!formData.http_follow_redirects" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">允许重定向</span>
-                    <div class="switch-field">
-                      <UiSwitch v-model:value="formData.http_follow_redirects" size="small" />
-                      <span>{{ formData.http_follow_redirects ? '允许（携带凭证时禁止跨域）' : '禁止' }}</span>
-                    </div>
-                  </label>
-                </div>
-
-                <div class="form-grid json-grid">
-                  <label class="field">
-                  <span class="field-label">Headers JSON</span>
-                    <UiInput v-model:value="formData.http_headers_json" type="textarea" :rows="4" size="small" placeholder='{"X-Client":"autosign"}' />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">Query JSON</span>
-                    <UiInput v-model:value="formData.http_query_json" type="textarea" :rows="4" size="small" placeholder='{"uid":"{{account.external_user_id}}"}' />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">请求体</span>
-                    <UiInput
-                      v-model:value="formData.http_body_json"
-                      type="textarea"
-                      :rows="5"
-                      size="small"
-                      :placeholder="formData.http_body_type === 'raw' ? '原始文本，可使用模板变量' : 'JSON 请求体，例如 action=checkin'"
-                      :disabled="formData.http_body_type === 'none'"
-                    />
-                  </label>
-                </div>
-                <div class="form-help">
-                  配置值支持模板变量：<code v-pre>{{auth.token}}</code>、<code v-pre>{{account.external_user_id}}</code>、<code v-pre>{{account.username}}</code>。
-                  Bearer、Cookie、Header、Basic 认证信息由账号配置自动注入。
-                </div>
-              </section>
-
-              <section class="form-section">
-                <div class="form-section-title">HTTP 响应判定</div>
-                <div class="form-grid json-grid">
-                  <label class="field">
-                  <span class="field-label">成功规则 JSON</span>
-                    <UiInput v-model:value="formData.http_success_rule_json" type="textarea" :rows="4" size="small" placeholder='留空则按 HTTP 2xx；或 {"path":"code","equals":0}' />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">已签到规则 JSON</span>
-                    <UiInput v-model:value="formData.http_already_rule_json" type="textarea" :rows="4" size="small" placeholder='{"path":"message","contains":"已签到"}' />
-                  </label>
-                </div>
-                <div class="form-grid response-grid">
-                  <label class="field">
-                  <span class="field-label">消息字段路径</span>
-                    <UiInput v-model:value="formData.http_message_path" size="small" placeholder="message" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">奖励字段路径</span>
-                    <UiInput v-model:value="formData.http_reward_path" size="small" placeholder="data.points" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">奖励显示字段路径</span>
-                    <UiInput v-model:value="formData.http_reward_display_path" size="small" placeholder="可选，如 data.reward_text" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">奖励单位</span>
-                    <UiInput v-model:value="formData.http_reward_unit" size="small" placeholder="积分、金币、天" />
-                  </label>
-                  <label class="field">
-                  <span class="field-label">奖励倍率</span>
-                    <UiNumberInput v-model:value="formData.http_reward_multiplier" size="small" :min="0" />
-                  </label>
-                </div>
-                <div class="form-help">
-                  字段路径支持点号访问嵌套对象。规则支持 <code>equals</code>、<code>contains</code>、<code>exists</code>、<code>in</code>、<code>truthy</code> 等判定。
-                </div>
-              </section>
-            </template>
+    <UiModal v-model:show="modalVisible" :title="editingPlatform ? '编辑平台' : '添加平台'" :width="860" :mask-closable="false" :closable="!saving" :close-on-esc="!saving">
+      <div class="platform-form">
+        <section class="form-section">
+          <div class="form-section-title">基础信息</div>
+          <div class="form-grid base-grid">
+            <label class="field">
+                <span class="field-label">平台名称 <span class="required">*</span></span>
+              <UiInput v-model:value="formData.name" size="small" placeholder="如：示例签到站" />
+            </label>
+            <label class="field">
+                <span class="field-label">平台地址 <span class="required">*</span></span>
+              <UiInput v-model:value="formData.base_url" size="small" placeholder="https://example.com" />
+            </label>
+            <label class="field">
+                <span class="field-label">适配器 <span class="required">*</span></span>
+              <UiSelect v-model:value="formData.adapter_type" size="small" :options="adapterOptions" />
+            </label>
           </div>
-        </div>
+          <div class="form-help">
+            接口使用以 <code>/</code> 开头的相对路径。
+          </div>
+        </section>
 
-        <div class="modal-foot">
-          <UiButton size="small" @click="modalVisible = false">取消</UiButton>
-          <UiButton size="small" type="primary" :loading="saving" @click="handleSave">保存</UiButton>
-        </div>
+        <template v-if="formData.adapter_type === 'new_api'">
+          <section class="form-section">
+            <div class="form-section-title">New API 签到</div>
+            <div class="form-grid endpoint-grid">
+              <label class="field">
+                <span class="field-label">签到方式</span>
+                <UiSelect v-model:value="formData.sign_mode" size="small" :options="signModeOptions" />
+              </label>
+              <label class="field">
+                <span class="field-label">签到接口</span>
+                <UiInput v-model:value="formData.sign_api" size="small" :placeholder="DEFAULT_SIGN_API" />
+              </label>
+              <label class="field">
+                <span class="field-label">签到记录</span>
+                <UiInput v-model:value="formData.checkin_api" size="small" placeholder="/api/user/checkin" />
+              </label>
+              <label class="field">
+                <span class="field-label">验证码</span>
+                <UiInput v-model:value="formData.captcha_api" size="small" placeholder="可选" />
+              </label>
+              <label class="field">
+                <span class="field-label">用户信息</span>
+                <UiInput v-model:value="formData.user_api" size="small" placeholder="/api/user/self" />
+              </label>
+              <label class="field">
+                <span class="field-label">控制台</span>
+                <UiInput v-model:value="formData.console_url" size="small" placeholder="/console" />
+              </label>
+            </div>
+          </section>
+
+          <details :key="formSession" class="form-section advanced-section">
+            <summary>扩展接口</summary>
+            <div class="form-grid endpoint-grid">
+              <label class="field">
+                <span class="field-label">模型列表</span>
+                <UiInput v-model:value="formData.models_api" size="small" placeholder="/api/user/models" />
+              </label>
+              <label class="field">
+                <span class="field-label">平台分组</span>
+                <UiInput v-model:value="formData.groups_api" size="small" placeholder="/api/user/self/groups" />
+              </label>
+              <label class="field">
+                <span class="field-label">Token</span>
+                <UiInput v-model:value="formData.token_api" size="small" placeholder="/api/token/" />
+              </label>
+              <label class="field">
+                <span class="field-label">系统状态</span>
+                <UiInput v-model:value="formData.status_api" size="small" placeholder="/api/status" />
+              </label>
+            </div>
+          </details>
+        </template>
+
+        <template v-else>
+          <section class="form-section">
+            <div class="form-section-title">HTTP 请求</div>
+            <div class="form-grid request-grid">
+              <label class="field">
+                <span class="field-label">请求方法</span>
+                <UiSelect v-model:value="formData.http_method" size="small" :options="httpMethodOptions" />
+              </label>
+              <label class="field">
+                <span class="field-label">签到路径</span>
+                <UiInput v-model:value="formData.http_path" size="small" placeholder="/api/checkin" />
+              </label>
+              <label class="field">
+                <span class="field-label">请求体类型</span>
+                <UiSelect v-model:value="formData.http_body_type" size="small" :options="bodyTypeOptions" />
+              </label>
+              <label class="field">
+                <span class="field-label">超时（秒）</span>
+                <UiNumberInput v-model:value="formData.http_timeout" size="small" :min="1" :max="120" />
+              </label>
+              <label class="field">
+                <span class="field-label">最大重定向</span>
+                <UiNumberInput v-model:value="formData.http_max_redirects" size="small" :min="0" :max="5" :disabled="!formData.http_follow_redirects" />
+              </label>
+              <label class="field">
+                <span class="field-label">允许重定向</span>
+                <div class="switch-field">
+                  <UiSwitch v-model:value="formData.http_follow_redirects" size="small" />
+                  <span>{{ formData.http_follow_redirects ? '允许（携带凭证时禁止跨域）' : '禁止' }}</span>
+                </div>
+              </label>
+            </div>
+
+            <div class="form-grid json-grid">
+              <label class="field">
+                <span class="field-label">Headers JSON</span>
+                <UiInput v-model:value="formData.http_headers_json" type="textarea" :rows="4" size="small" placeholder='{"X-Client":"autosign"}' />
+              </label>
+              <label class="field">
+                <span class="field-label">Query JSON</span>
+                <UiInput v-model:value="formData.http_query_json" type="textarea" :rows="4" size="small" placeholder='{"uid":"{{account.external_user_id}}"}' />
+              </label>
+              <label class="field">
+                <span class="field-label">请求体</span>
+                <UiInput
+                  v-model:value="formData.http_body_json"
+                  type="textarea"
+                  :rows="5"
+                  size="small"
+                  :placeholder="formData.http_body_type === 'raw' ? '原始文本，可使用模板变量' : 'JSON 请求体，例如 action=checkin'"
+                  :disabled="formData.http_body_type === 'none'"
+                />
+              </label>
+            </div>
+            <div class="form-help">
+              配置值支持模板变量：<code v-pre>{{auth.token}}</code>、<code v-pre>{{account.external_user_id}}</code>、<code v-pre>{{account.username}}</code>。
+              Bearer、Cookie、Header、Basic 认证信息由账号配置自动注入。
+            </div>
+          </section>
+
+          <section class="form-section">
+            <div class="form-section-title">HTTP 响应判定</div>
+            <div class="form-grid json-grid">
+              <label class="field">
+                <span class="field-label">成功规则 JSON</span>
+                <UiInput v-model:value="formData.http_success_rule_json" type="textarea" :rows="4" size="small" placeholder='留空则按 HTTP 2xx；或 {"path":"code","equals":0}' />
+              </label>
+              <label class="field">
+                <span class="field-label">已签到规则 JSON</span>
+                <UiInput v-model:value="formData.http_already_rule_json" type="textarea" :rows="4" size="small" placeholder='{"path":"message","contains":"已签到"}' />
+              </label>
+            </div>
+            <div class="form-grid response-grid">
+              <label class="field">
+                <span class="field-label">消息字段路径</span>
+                <UiInput v-model:value="formData.http_message_path" size="small" placeholder="message" />
+              </label>
+              <label class="field">
+                <span class="field-label">奖励字段路径</span>
+                <UiInput v-model:value="formData.http_reward_path" size="small" placeholder="data.points" />
+              </label>
+              <label class="field">
+                <span class="field-label">奖励显示字段路径</span>
+                <UiInput v-model:value="formData.http_reward_display_path" size="small" placeholder="可选，如 data.reward_text" />
+              </label>
+              <label class="field">
+                <span class="field-label">奖励单位</span>
+                <UiInput v-model:value="formData.http_reward_unit" size="small" placeholder="积分、金币、天" />
+              </label>
+              <label class="field">
+                <span class="field-label">奖励倍率</span>
+                <UiNumberInput v-model:value="formData.http_reward_multiplier" size="small" :min="0" />
+              </label>
+            </div>
+            <div class="form-help">
+              字段路径支持点号访问嵌套对象。规则支持 <code>equals</code>、<code>contains</code>、<code>exists</code>、<code>in</code>、<code>truthy</code> 等判定。
+            </div>
+          </section>
+        </template>
       </div>
+
+      <template #footer>
+        <UiButton size="small" :disabled="saving" @click="modalVisible = false">取消</UiButton>
+        <UiButton size="small" type="primary" :loading="saving" @click="handleSave">保存</UiButton>
+      </template>
     </UiModal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, h, onMounted, ref, watch } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { DataGrid, UiButton, UiConfirm, UiInput, UiModal, UiNumberInput, UiPagination, UiSelect, UiSwitch, type GridColumns } from '../ui'
-import { Plus, RefreshCw, Search, Server, X } from 'lucide-vue-next'
+import { Plus, RefreshCw, Search, Server } from 'lucide-vue-next'
 import { platformApi } from '../api'
 import { useViewRefresh } from '../composables'
 import ExternalLink from '../components/common/ExternalLink.vue'
@@ -387,7 +369,9 @@ const bodyTypeOptions = [
 ]
 
 const platforms = ref<Platform[]>([])
-const loading = ref(false)
+const loading = ref(true)
+let platformRequest = 0
+let platformSearchTimer: number | null = null
 const searchKeyword = ref('')
 const modalVisible = ref(false)
 const editingPlatform = ref<Platform | null>(null)
@@ -400,8 +384,6 @@ const pagination = ref({
   pageSizes: [10, 20, 50, 100]
 })
 
-const defaultPlatform = computed(() => platforms.value.find(platform => platform.is_default) ?? null)
-const totalAccounts = computed(() => platforms.value.reduce((sum, platform) => sum + (platform.accounts_count ?? 0), 0))
 const getPlatformRowKey = (platform: Platform) => platform.id
 
 const getConfiguredPathCount = (platform: Platform) => endpointKeys.reduce((count, key) => {
@@ -565,22 +547,37 @@ const applyHttpConfig = (platform: Platform, form: PlatformForm) => {
   form.http_timeout = Number(request.timeout ?? 30)
 }
 
+const loadError = ref('')
+let failedPage = 1
+
 const loadPlatforms = async (page = pagination.value.page) => {
+  const request = ++platformRequest
   loading.value = true
+  loadError.value = ''
   try {
     const params: { page: number; size: number; keyword?: string } = { page, size: pagination.value.pageSize }
     const keyword = searchKeyword.value.trim()
     if (keyword) params.keyword = keyword
 
-    const res: any = await platformApi.getList(params)
+    let res = await platformApi.getList(params)
+    if (request !== platformRequest) return
+    const lastPage = Math.max(1, Math.ceil((res.data?.total || 0) / params.size))
+    if (page > lastPage) {
+      page = lastPage
+      if (res.data?.total) res = await platformApi.getList({ ...params, page })
+    }
+    if (request !== platformRequest) return
     const data = res.data || {}
     platforms.value = (data.items || []) as Platform[]
     pagination.value.itemCount = data.total || 0
-    pagination.value.page = data.page || page
+    pagination.value.page = page
   } catch (e: any) {
-    window.$notify(e.message || '加载平台失败', 'error')
+    if (request === platformRequest) {
+      failedPage = page
+      loadError.value = e.message || '加载平台失败'
+    }
   } finally {
-    loading.value = false
+    if (request === platformRequest) loading.value = false
   }
 }
 
@@ -590,7 +587,9 @@ const handlePageSizeChange = (pageSize: number) => {
   loadPlatforms(1)
 }
 
+const formSession = ref(0)
 const showCreateModal = () => {
+  formSession.value++
   editingPlatform.value = null
   formData.value = createDefaultFormData()
   modalVisible.value = true
@@ -615,6 +614,7 @@ const editPlatform = (platform: Platform) => {
     captcha_api: platform.captcha_api || '',
   })
   if (form.adapter_type === 'http') applyHttpConfig(platform, form)
+  formSession.value++
   formData.value = form
   modalVisible.value = true
 }
@@ -688,17 +688,32 @@ const deletePlatform = async (platform: Platform) => {
 }
 
 onMounted(() => loadPlatforms(1))
-watch(searchKeyword, value => { if (!value) loadPlatforms(1) })
+watch(() => searchKeyword.value.trim(), keyword => {
+  if (platformSearchTimer !== null) {
+    window.clearTimeout(platformSearchTimer)
+    platformSearchTimer = null
+  }
+  if (!keyword) {
+    void loadPlatforms(1)
+    return
+  }
+  platformSearchTimer = window.setTimeout(() => {
+    platformSearchTimer = null
+    void loadPlatforms(1)
+  }, 250)
+})
+onUnmounted(() => {
+  platformRequest++
+  if (platformSearchTimer !== null) window.clearTimeout(platformSearchTimer)
+})
 useViewRefresh(() => loadPlatforms(pagination.value.page))
 </script>
 
 <style scoped>
-.platforms-page { display: flex; flex-direction: column; gap: var(--spacing-3); }
-.search-input { min-width: 0; }
+.platform-filters { flex: 1 1 290px; }
 .platforms-card { overflow: hidden; }
-.table-wrap :deep(.n-data-table) { border: none; border-radius: 0; }
-.pagination-wrap { display: flex; justify-content: flex-end; padding: var(--spacing-3) var(--spacing-4); border-top: 1px solid var(--border-color-light); background: var(--bg-card-hover); }
-.empty-state { padding: var(--spacing-12) var(--spacing-5); }
+.pagination-wrap { display: flex; justify-content: flex-end; padding: 10px 14px; border-top: 1px solid var(--line-faint); }
+.empty-state { display: grid; justify-items: center; gap: 8px; padding: 38px 16px; text-align: center; }
 .platforms-page :deep(.platform-cell) { display: grid; grid-template-columns: minmax(0, 1fr) 112px; align-items: center; gap: var(--spacing-3); width: 100%; min-width: 0; }
 .platforms-page :deep(.platform-name) { min-width: 0; overflow: hidden; color: var(--text-primary); font-weight: var(--font-medium); text-overflow: ellipsis; white-space: nowrap; }
 .platforms-page :deep(.platform-tags) { display: inline-grid; grid-template-columns: 70px 36px; gap: 6px; justify-content: end; }
@@ -708,93 +723,42 @@ useViewRefresh(() => loadPlatforms(pagination.value.page))
 .platforms-page :deep(.tag.ghost) { background: transparent; color: transparent; }
 .platforms-page :deep(.mono) { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-secondary); }
 .platforms-page :deep(.actions) { display: flex; gap: 2px; }
-.edit-modal { display: flex; width: 100%; min-width: 0; min-height: 0; max-height: inherit; flex-direction: column; overflow: hidden; background: var(--bg-modal); border: 1px solid var(--border-color-light); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
-.modal-head, .modal-foot { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; padding: var(--spacing-3) var(--spacing-4); }
-.modal-head { border-bottom: 1px solid var(--border-color-light); }
-.modal-head h3 { margin: 0; font-size: var(--text-md); font-weight: var(--font-semibold); }
-.modal-body { flex: 1; min-width: 0; min-height: 0; max-height: none; padding: var(--spacing-3) var(--spacing-4); overflow-y: auto; overscroll-behavior: contain; }
-.modal-foot { justify-content: flex-end; gap: var(--spacing-2); border-top: 1px solid var(--border-color-light); background: var(--bg-card-hover); }
 .platform-form { display: flex; flex-direction: column; gap: var(--spacing-3); }
 .form-section { padding-bottom: var(--spacing-2); border-bottom: 1px solid var(--border-color-light); }
 .form-section:last-child { padding-bottom: 0; border-bottom: none; }
-.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--spacing-3); }
+.field { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.field-label { color: var(--ink-strong); font-size: var(--fn-sm); font-weight: 570; }
+.field-label .required { color: var(--bad); }
+.form-grid + .form-grid { margin-top: 8px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .base-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 180px; }
 .endpoint-grid, .response-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .request-grid { grid-template-columns: 150px minmax(0, 1fr) 150px; }
 .json-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .span-2 { grid-column: span 2; }
-.form-section-title { font-size: var(--text-xs); font-weight: var(--font-semibold); color: var(--text-tertiary); text-transform: uppercase; margin-bottom: var(--spacing-2); }
-.form-help { color: var(--text-tertiary); font-size: var(--text-xs); line-height: 1.6; margin: -2px 0 8px; }
+.form-section-title { margin-bottom: 8px; color: var(--ink-strong); font-size: var(--fn-sm); font-weight: 650; }
+.form-help { margin: 6px 0 0; color: var(--ink-muted); font-size: var(--fn-xs); line-height: 1.6; overflow-wrap: anywhere; }
 .form-help code { color: var(--primary-color); background: var(--bg-secondary); padding: 1px 4px; border-radius: var(--radius-xs); }
 .switch-field { display: flex; align-items: center; gap: var(--spacing-2); min-height: 28px; color: var(--text-tertiary); font-size: var(--text-xs); }
-.platform-form :deep(.n-form-item) { --n-label-height: 20px; --n-blank-height: 0; margin-bottom: 8px; }
-.platform-form :deep(.n-form-item-feedback-wrapper) { min-height: 0; }
-.platform-form :deep(.n-input-number) { width: 100%; }
 @media (max-width: 900px) {
   .base-grid, .endpoint-grid, .request-grid, .response-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   .form-grid, .base-grid, .endpoint-grid, .request-grid, .response-grid, .json-grid { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }
-  .modal-head, .modal-body, .modal-foot { padding-inline: 14px; }
-  .modal-foot :deep(.ui-button) { flex: 1; }
 }
 
-/* ────────── platform network visual layer */
-.platforms-page { gap: clamp(14px, 1.8vw, 24px); padding-bottom: 48px; }
-.platforms-hero { position: relative; isolation: isolate; min-height: 275px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, .75fr); gap: 26px; align-items: center; overflow: hidden; padding: clamp(24px, 4vw, 48px); border: 1px solid var(--line); border-radius: 26px; background: radial-gradient(circle at 88% 20%, var(--signal-wash), transparent 25%), linear-gradient(135deg, var(--surface-raised), var(--surface-inset)); box-shadow: var(--lift-3); }
-.platforms-hero__grid { position: absolute; inset: 0; z-index: -1; opacity: .55; background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px); background-size: 38px 38px; mask-image: linear-gradient(to right, black 26%, transparent 100%); }
-.platforms-hero::after { content: ''; position: absolute; right: -74px; top: -155px; z-index: -1; width: 390px; aspect-ratio: 1; border: 1px solid color-mix(in srgb, var(--signal) 30%, transparent); border-radius: 50%; box-shadow: 0 0 0 46px color-mix(in srgb, var(--signal) 5%, transparent), 0 0 0 94px color-mix(in srgb, var(--signal) 3%, transparent); }
-.platforms-hero__copy { max-width: 700px; }
-.eyebrow-line { display: flex; align-items: center; gap: 9px; color: var(--ink-muted); font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; }
-.eyebrow-line .mono { margin-left: auto; color: var(--ink-faint); }
-.live-pulse { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 5px var(--signal-wash), 0 0 14px var(--signal-glow); }
-.platforms-hero h2 { margin: 35px 0 14px; color: var(--ink-max); font-family: var(--font-display); font-size: clamp(38px, 5vw, 72px); font-weight: 470; line-height: .96; letter-spacing: -.07em; }
-.platforms-hero h2 em { display: block; color: var(--signal-deep); font-style: normal; font-weight: 720; }
-.platforms-hero p { max-width: 580px; margin: 0; color: var(--ink-muted); font-size: 13px; line-height: 1.85; }
-.platforms-hero__stats { display: grid; gap: 1px; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--line-faint); }
-.platforms-hero__stats > div { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 16px 18px; background: color-mix(in srgb, var(--surface-overlay) 78%, transparent); }
-.platforms-hero__stats span { color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .11em; }
-.platforms-hero__stats strong { color: var(--ink-max); font-family: var(--font-display); font-size: 27px; font-weight: 620; letter-spacing: -.05em; }
-.platforms-hero__stats .text-value { max-width: 160px; overflow: hidden; font-family: var(--font-sans); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.platforms-hero__footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-top: 16px; border-top: 1px solid var(--line-faint); }
-.platforms-hero__footer > .mono { color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .16em; }
-.hero-link { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .12em; }
-.platforms-console { gap: 14px; padding: 17px; border-radius: 20px; background: linear-gradient(135deg, var(--surface-raised), var(--surface-inset)); box-shadow: var(--lift-2); }
-.console-topline { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line-faint); }
-.console-topline > div { display: flex; align-items: baseline; gap: 13px; }
-.console-code { color: var(--signal-deep); font-size: 9px; letter-spacing: .14em; }
-.console-topline strong { color: var(--ink-strong); font-size: 12px; }
-.console-live { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .09em; }
-.console-live span { width: 5px; height: 5px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 9px var(--signal-glow); }
-.platforms-card { border-color: var(--line); border-radius: 20px; box-shadow: var(--lift-2); }
 .platforms-card .table-wrap { position: relative; }
-.platforms-card .table-wrap::before { content: 'PLATFORM NODES'; display: block; padding: 13px 20px; border-bottom: 1px solid var(--line-faint); color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .15em; background: var(--surface-inset); }
-.platforms-card .table-wrap :deep(.n-data-table) { background: transparent; }
-.pagination-wrap { background: var(--surface-inset); border-color: var(--line-faint); }
-.edit-modal { border-color: var(--line); border-radius: 20px; box-shadow: var(--lift-4); }
-.modal-head { background: linear-gradient(90deg, var(--signal-wash), transparent 42%); }
-.modal-head h3 { letter-spacing: -.02em; }
-.form-section-title { color: var(--signal-deep); letter-spacing: .08em; }
-.form-help code { color: var(--signal-deep); background: var(--signal-wash); }
-
-@media (max-width: 780px) {
-  .platforms-hero { grid-template-columns: 1fr; align-items: stretch; }
-  .platforms-hero__stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .platforms-hero__stats > div { display: block; padding: 14px; }
-  .platforms-hero__stats strong { display: block; margin-top: 8px; }
+.pagination-wrap { background: var(--surface-inset); }
+.advanced-section summary {
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-inset);
+  color: var(--ink-strong);
+  font-size: var(--fn-sm);
+  font-weight: 620;
+  cursor: pointer;
 }
-@media (max-width: 640px) {
-  .platforms-hero { min-height: 0; padding: 22px; border-radius: 20px; }
-  .eyebrow-line .mono { display: none; }
-  .platforms-hero h2 { margin-top: 34px; font-size: clamp(40px, 12vw, 58px); }
-  .platforms-hero__stats { grid-template-columns: 1fr; }
-  .platforms-hero__stats > div { display: flex; }
-  .platforms-hero__footer { align-items: flex-start; flex-direction: column; }
-  .hero-link { margin-left: 0; }
-  .platforms-hero__footer .toolbar-actions { width: 100%; }
-  .platforms-hero__footer .toolbar-actions :deep(.ui-button) { flex: 1; }
-  .platforms-console .filter-strip { align-items: stretch; flex-direction: column; }
-  .search-input { width: 100%; }
-  .platforms-card .table-wrap::before { padding: 11px 14px; }
-}</style>
+.advanced-section[open] .form-grid { padding-top: 9px; }
+</style>

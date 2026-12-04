@@ -26,8 +26,8 @@ export function useFormat() {
   }
 
   // 格式化日期
-  function formatDate(time: string | undefined | null, format = 'YYYY-MM-DD'): string {
-    if (!time) return ''
+  function formatDate(time: string | number | undefined | null, format = 'YYYY-MM-DD'): string {
+    if (time == null || time === '') return ''
     const date = new Date(time)
     const year = date.getFullYear()
     const month = String(date.getMonth() + 1).padStart(2, '0')

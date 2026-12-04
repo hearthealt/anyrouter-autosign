@@ -1,52 +1,63 @@
 <template>
-  <div class="sign-logs-page page-shell">
-    <section class="logs-console control-strip">
-      <div class="filter-strip logs-filter">
-        <UiSelect
-          v-model:value="filters.account_id"
-          :options="accountOptions"
-          placeholder="全部账号"
-          size="small"
-          clearable
-          class="filter-field--lg"
-          @update:value="loadLogs(1)"
-        />
-        <UiSelect
-          v-model:value="filters.success"
-          :options="statusOptions"
-          placeholder="全部状态"
-          size="small"
-          clearable
-          class="filter-field"
-          @update:value="loadLogs(1)"
-        />
-        <UiDateRange
-          v-model:value="filters.dateRange"
-          type="daterange"
-          size="small"
-          clearable
-          class="filter-field--lg"
-          @update:value="loadLogs(1)"
-        />
-
-        <div class="filter-actions">
-          <span class="filter-meta">
-            <span>共 <strong>{{ pagination.itemCount }}</strong></span>
-            <span class="success">成功 <strong>{{ summary.success_count }}</strong></span>
-            <span class="error">失败 <strong>{{ summary.fail_count }}</strong></span>
-          </span>
-          <UiButton size="small" :loading="loading" @click="loadLogs(1)">
-            <template #icon><RefreshCw :size="14" /></template>
-            刷新
-          </UiButton>
+  <div class="sign-logs-page list-page">
+    <header class="work-heading">
+      <h1>签到记录</h1>
+      <div class="work-actions">
+        <UiButton :loading="loading" @click="loadLogs(pagination.page)">
+          <template #icon><RefreshCw :size="15" /></template>
+          刷新
+        </UiButton>
+      </div>
+    </header>
+    <section class="logs-card work-panel" aria-label="签到记录列表">
+      <div class="list-toolbar">
+        <div class="logs-filter-fields" role="group" aria-label="筛选签到记录">
+          <UiSelect
+            v-model:value="filters.account_id"
+            :options="accountOptions"
+            placeholder="全部账号"
+            aria-label="按账号筛选"
+            size="small"
+            clearable
+            filterable
+            @update:value="loadLogs(1)"
+          />
+          <UiSelect
+            v-model:value="filters.status"
+            :options="statusOptions"
+            placeholder="全部状态"
+            aria-label="按签到结果筛选"
+            size="small"
+            clearable
+            @update:value="loadLogs(1)"
+          />
+          <UiDateRange
+            v-model:value="filters.dateRange"
+            size="small"
+            clearable
+            placeholder="全部日期"
+            aria-label="签到日期"
+            class="logs-date-filter"
+            @update:value="loadLogs(1)"
+          />
+          <UiButton v-if="hasActiveFilters" size="small" quaternary class="list-clear logs-clear" @click="clearFilters">清除筛选</UiButton>
+        </div>
+        <div v-if="!loadError" class="list-summary" aria-live="polite" :aria-busy="loading">
+          <span>{{ hasActiveFilters ? '匹配' : '共' }} <strong>{{ pagination.itemCount }}</strong> 条</span>
+          <span v-if="filters.status === null" class="is-success">成功 <strong>{{ summary.success_count }}</strong></span>
+          <span v-if="filters.status === null && summary.already_signed_count">已签到 <strong>{{ summary.already_signed_count }}</strong></span>
+          <span v-if="filters.status === null" class="is-error">失败 <strong>{{ summary.fail_count }}</strong></span>
         </div>
       </div>
-    </section>
-    <div class="logs-card data-surface">
-      <div v-if="loading || logs.length > 0" class="table-wrap">
+      <div v-if="loadError && !loading" class="empty-state" role="status">
+        <div class="empty-title">{{ loadError }}</div>
+        <UiButton size="small" @click="loadLogs(failedPage)">重试</UiButton>
+      </div>
+      <div v-else-if="loading || logs.length > 0" class="table-wrap">
         <DataGrid
           :columns="columns"
           :data="logs"
+          :compact="{ title: 'username', preview: ['status', 'sign_time'] }"
           :row-key="(row: SignLogRow) => row.id"
           :loading="loading"
           :pagination="false"
@@ -60,29 +71,28 @@
 
       <div v-else class="empty-state">
         <FileText :size="32" />
-        <div class="empty-title">暂无签到记录</div>
-        <div class="empty-desc">当前筛选条件下没有匹配数据</div>
+        <div class="empty-title">{{ hasActiveFilters ? '没有匹配的签到记录' : '暂无签到记录' }}</div>
       </div>
 
-      <div v-if="pagination.itemCount > 0" class="pagination-wrap">
+      <div v-if="pagination.itemCount > 0 && !loadError" class="pagination-wrap">
         <UiPagination
           v-model:page="pagination.page"
           v-model:page-size="pagination.pageSize"
           :item-count="pagination.itemCount"
           :page-sizes="pagination.pageSizes"
-          show-size-picker
-          size="small"
+          :show-total="false"
+          :disabled="loading"
           @update:page="handlePageChange"
           @update:page-size="handlePageSizeChange"
         />
       </div>
-    </div>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, onMounted, computed, h, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { DataGrid, UiButton, UiDateRange, UiPagination, UiSelect, UiTag, type GridColumns, type GridSortState, type SortOrder } from '../ui'
 import { FileText, RefreshCw } from 'lucide-vue-next'
 import { signApi, accountApi } from '../api'
@@ -90,25 +100,34 @@ import { useFormat, useViewRefresh } from '../composables'
 import { formatRewardAmount } from '../utils'
 import ExternalLink from '../components/common/ExternalLink.vue'
 import type { Account, SignLog } from '../types'
+import { apiError } from '../utils/apiError'
 
-const { formatDateTime } = useFormat()
+const { formatDate, formatDateTime } = useFormat()
 const route = useRoute()
+const router = useRouter()
 
 type SignLogRow = SignLog & { username?: string }
+type Status = NonNullable<SignLog['status']>
 
-const loading = ref(false)
+const loading = ref(true)
+let logsRequest = 0
+let failedPage = 1
+const loadError = ref('')
 const logs = ref<SignLogRow[]>([])
 const accounts = ref<Account[]>([])
 const summary = ref({
   success_count: 0,
-  fail_count: 0
+  fail_count: 0,
+  already_signed_count: 0
 })
 
 const filters = ref({
   account_id: null as number | null,
-  success: null as boolean | null,
+  status: null as Status | null,
   dateRange: null as [number, number] | null
 })
+
+const hasActiveFilters = computed(() => filters.value.account_id !== null || filters.value.status !== null || filters.value.dateRange !== null)
 
 const pagination = ref({
   page: 1,
@@ -127,8 +146,9 @@ const sortState = ref<{ columnKey: LogSortKey; order: SortOrder }>({
 const accountOptions = ref<{ label: string; value: number }[]>([])
 
 const statusOptions = [
-  { label: '签到成功', value: true },
-  { label: '签到失败', value: false }
+  { label: '成功', value: 'success' },
+  { label: '已签到', value: 'already_signed' },
+  { label: '失败', value: 'failed' }
 ]
 
 const buildTodayRange = (): [number, number] => {
@@ -146,7 +166,7 @@ const buildDateRangeFromQuery = (startDate?: string, endDate?: string): [number,
 
   const start = new Date(`${startDate}T00:00:00`)
   const end = new Date(`${endDate}T23:59:59.999`)
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+  if (formatDate(start.getTime()) !== startDate || formatDate(end.getTime()) !== endDate || start > end) {
     return null
   }
 
@@ -157,13 +177,10 @@ const syncFiltersFromRoute = () => {
   const accountId = Number(route.query.account_id)
   filters.value.account_id = Number.isInteger(accountId) && accountId > 0 ? accountId : null
 
-  if (route.query.success === 'true') {
-    filters.value.success = true
-  } else if (route.query.success === 'false') {
-    filters.value.success = false
-  } else {
-    filters.value.success = null
-  }
+  const status = route.query.status
+  filters.value.status = status === 'success' || status === 'already_signed' || status === 'failed'
+    ? status
+    : route.query.success === 'true' ? 'success' : route.query.success === 'false' ? 'failed' : null
 
   if (route.query.today) {
     filters.value.dateRange = buildTodayRange()
@@ -175,12 +192,27 @@ const syncFiltersFromRoute = () => {
   filters.value.dateRange = buildDateRangeFromQuery(startDate, endDate)
 }
 
-const getStatusTagType = (status?: string): 'success' | 'warning' | 'error' => {
+const clearFilters = () => {
+  const query = { ...route.query }
+  const keys = ['today', 'account_id', 'status', 'success', 'start_date', 'end_date']
+  if (keys.some(key => query[key] !== undefined)) {
+    keys.forEach(key => { delete query[key] })
+    // The route watcher re-applies the filters and loads the first page.
+    void router.replace({ query, hash: route.hash })
+    return
+  }
+  filters.value = { account_id: null, status: null, dateRange: null }
+  void loadLogs(1)
+}
+
+const effectiveStatus = (row: SignLog) => row.status || (row.success ? 'success' : 'failed')
+
+const getStatusTagType = (status?: string): 'success' | 'info' | 'error' => {
   switch (status) {
     case 'success':
       return 'success'
     case 'already_signed':
-      return 'warning'
+      return 'info'
     case 'failed':
       return 'error'
     default:
@@ -202,8 +234,9 @@ const getStatusLabel = (status?: string): string => {
 }
 
 const getRewardDisplay = (row: SignLogRow) => {
-  if (!Number(row.reward_quota || 0)) return '-'
-  return `+${formatRewardAmount(row.reward_quota, row.reward_unit, row.reward_display)}`
+  const reward = Number(row.reward_quota || 0)
+  if (!reward) return '—'
+  return `${reward > 0 ? '+' : ''}${formatRewardAmount(reward, row.reward_unit, row.reward_display)}`
 }
 
 const getPlatformName = (row: SignLogRow) => row.platform?.name || row.platform_name || '未配置平台'
@@ -248,12 +281,12 @@ const columns = computed<GridColumns<SignLogRow>>(() => [
       h(
         UiTag,
         {
-          type: getStatusTagType(row.status),
+          type: getStatusTagType(effectiveStatus(row)),
           size: 'small',
           bordered: false,
           round: false
         },
-        { default: () => getStatusLabel(row.status) }
+        { default: () => getStatusLabel(effectiveStatus(row)) }
       )
   },
   {
@@ -296,9 +329,11 @@ const loadAccounts = async () => {
 }
 
 const loadLogs = async (page = 1) => {
+  const request = ++logsRequest
   loading.value = true
+  loadError.value = ''
   try {
-    const params: any = {
+    const params: NonNullable<Parameters<typeof signApi.getAllLogs>[0]> = {
       page,
       size: pagination.value.pageSize
     }
@@ -306,26 +341,37 @@ const loadLogs = async (page = 1) => {
     if (filters.value.account_id) {
       params.account_id = filters.value.account_id
     }
-    if (filters.value.success !== null) {
-      params.success = filters.value.success
+    if (filters.value.status !== null) {
+      params.status = filters.value.status
     }
     if (filters.value.dateRange) {
-      params.start_date = new Date(filters.value.dateRange[0]).toISOString().split('T')[0]
-      params.end_date = new Date(filters.value.dateRange[1]).toISOString().split('T')[0]
+      params.start_date = formatDate(filters.value.dateRange[0])
+      params.end_date = formatDate(filters.value.dateRange[1])
     }
     params.sort_by = sortState.value.columnKey
     params.sort_order = sortState.value.order === 'ascend' ? 'asc' : 'desc'
 
-    const res = await signApi.getAllLogs(params)
+    let res = await signApi.getAllLogs(params)
+    if (request !== logsRequest) return
+    const lastPage = Math.max(1, Math.ceil((res.data?.total || 0) / (params.size || 10)))
+    if (page > lastPage) {
+      page = lastPage
+      if (res.data?.total) res = await signApi.getAllLogs({ ...params, page })
+    }
+    if (request !== logsRequest) return
     logs.value = res.data?.items || []
     pagination.value.itemCount = res.data?.total || 0
     pagination.value.page = page
     summary.value.success_count = res.data?.success_count || 0
     summary.value.fail_count = res.data?.fail_count || 0
+    summary.value.already_signed_count = res.data?.already_signed_count || 0
   } catch (e: any) {
-    window.$notify(e.message, 'error')
+    if (request === logsRequest) {
+      failedPage = page
+      loadError.value = apiError(e, '加载签到记录失败')
+    }
   } finally {
-    loading.value = false
+    if (request === logsRequest) loading.value = false
   }
 }
 
@@ -367,6 +413,7 @@ watch(
   () => [
     route.query.today,
     route.query.account_id,
+    route.query.status,
     route.query.success,
     route.query.start_date,
     route.query.end_date
@@ -381,47 +428,40 @@ useViewRefresh(() => loadLogs(pagination.value.page))
 </script>
 
 <style scoped>
-.sign-logs-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-3);
+.logs-card { min-width: 0; container: sign-logs / inline-size; }
+.logs-filter-fields {
+  display: grid;
+  grid-template-columns: 176px 116px 224px max-content;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
-
-.logs-filter {
-  width: 100%;
+.logs-filter-fields > * { min-width: 0; }
+.logs-date-filter :deep(.dr__field) { display: flex; width: 100%; }
+/* Break against the actual table width, not the browser viewport. */
+@container sign-logs (max-width: 642px) {
+  .logs-filter-fields { grid-template-columns: minmax(0, 1fr) 106px minmax(0, 222px) max-content; width: 100%; }
 }
-
-.filter-item {
-  width: 180px;
+@container sign-logs (max-width: 536px) {
+  .logs-filter-fields { grid-template-columns: minmax(0, 1fr) minmax(96px, max-content); }
+  .logs-date-filter { grid-column: 1 / -1; }
+  .logs-date-filter:has(+ .logs-clear) { grid-column: 1; }
+  .logs-clear { justify-self: end; }
 }
-
-.filter-date {
-  width: 260px;
-}
-
-.logs-card {
-  overflow: hidden;
-}
-
-.table-wrap {
-  padding: 0;
-}
-
-.table-wrap :deep(.n-data-table) {
-  border: none;
-  border-radius: 0;
-}
-
 .pagination-wrap {
   display: flex;
   justify-content: flex-end;
-  padding: var(--spacing-3) var(--spacing-4);
-  border-top: 1px solid var(--border-color-light);
-  background: var(--bg-card-hover);
+  padding: 10px 14px;
+  border-top: 1px solid var(--line-faint);
 }
-
 .empty-state {
-  padding: var(--spacing-12) var(--spacing-5);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 30px 16px;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .sign-logs-page :deep(.reward-value) {
@@ -452,68 +492,4 @@ useViewRefresh(() => loadLogs(pagination.value.page))
   font-size: 10px;
 }
 
-@media (max-width: 640px) {
-  .logs-filter {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .filter-item,
-  .filter-date {
-    width: 100%;
-  }
-}
-
-/* ────────── event stream visual layer */
-.sign-logs-page { gap: clamp(14px, 1.8vw, 24px); padding-bottom: 48px; }
-.logs-hero { position: relative; isolation: isolate; min-height: 275px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(270px, .75fr); gap: 26px; align-items: center; overflow: hidden; padding: clamp(24px, 4vw, 48px); border: 1px solid var(--line); border-radius: 26px; background: radial-gradient(circle at 92% 24%, var(--bad-wash), transparent 24%), linear-gradient(135deg, var(--surface-raised), var(--surface-inset)); box-shadow: var(--lift-3); }
-.logs-hero__grid { position: absolute; inset: 0; z-index: -1; opacity: .55; background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px); background-size: 38px 38px; mask-image: linear-gradient(to right, black 26%, transparent 100%); }
-.logs-hero::after { content: ''; position: absolute; right: -70px; top: -170px; z-index: -1; width: 410px; height: 410px; border: 1px solid color-mix(in srgb, var(--signal) 28%, transparent); border-radius: 50%; box-shadow: 0 0 0 48px color-mix(in srgb, var(--signal) 5%, transparent), 0 0 0 100px color-mix(in srgb, var(--signal) 3%, transparent); }
-.logs-hero__copy { max-width: 700px; }
-.eyebrow-line { display: flex; align-items: center; gap: 9px; color: var(--ink-muted); font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; }
-.eyebrow-line .mono { margin-left: auto; color: var(--ink-faint); }
-.live-pulse { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 5px var(--signal-wash), 0 0 14px var(--signal-glow); }
-.logs-hero h2 { margin: 35px 0 14px; color: var(--ink-max); font-family: var(--font-display); font-size: clamp(40px, 5.4vw, 76px); font-weight: 470; line-height: .96; letter-spacing: -.07em; }
-.logs-hero h2 em { display: block; color: var(--signal-deep); font-style: normal; font-weight: 720; }
-.logs-hero p { max-width: 560px; margin: 0; color: var(--ink-muted); font-size: 13px; line-height: 1.85; }
-.logs-hero__metrics { display: grid; grid-template-columns: 1fr; gap: 1px; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--line-faint); }
-.logs-hero__metrics > div { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 17px 18px; background: color-mix(in srgb, var(--surface-overlay) 78%, transparent); }
-.logs-hero__metrics span { color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .11em; }
-.logs-hero__metrics strong { color: var(--ink-max); font-family: var(--font-display); font-size: 28px; font-weight: 620; letter-spacing: -.05em; }
-.logs-hero__metrics .success strong { color: var(--ok); }
-.logs-hero__metrics .error strong { color: var(--bad); }
-.logs-hero__footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 16px; border-top: 1px solid var(--line-faint); }
-.logs-hero__footer > .mono { color: var(--ink-faint); font-size: 9px; letter-spacing: .16em; }
-.hero-link { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .12em; }
-.logs-console { gap: 14px; padding: 17px; border-radius: 20px; background: linear-gradient(135deg, var(--surface-raised), var(--surface-inset)); box-shadow: var(--lift-2); }
-.console-topline { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line-faint); }
-.console-topline > div { display: flex; align-items: baseline; gap: 13px; }
-.console-code { color: var(--signal-deep); font-size: 9px; letter-spacing: .14em; }
-.console-topline strong { color: var(--ink-strong); font-size: 12px; }
-.console-live { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .09em; }
-.console-live span { width: 5px; height: 5px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 9px var(--signal-glow); }
-.logs-card { border-color: var(--line); border-radius: 20px; box-shadow: var(--lift-2); }
-.table-wrap { position: relative; }
-.table-wrap::before { content: 'EVENT TIMELINE'; display: block; padding: 13px 20px; border-bottom: 1px solid var(--line-faint); color: var(--ink-faint); font-family: var(--font-mono); font-size: 9px; letter-spacing: .15em; background: var(--surface-inset); }
-.table-wrap :deep(.n-data-table) { border: none; border-radius: 0; background: transparent; }
-.pagination-wrap { background: var(--surface-inset); border-color: var(--line-faint); }
-.sign-logs-page :deep(.reward-value) { color: var(--signal-deep); }
-
-@media (max-width: 780px) {
-  .logs-hero { grid-template-columns: 1fr; align-items: stretch; }
-  .logs-hero__metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .logs-hero__metrics > div { display: block; padding: 14px; }
-  .logs-hero__metrics strong { display: block; margin-top: 9px; }
-}
-@media (max-width: 640px) {
-  .logs-hero { min-height: 0; padding: 22px; border-radius: 20px; }
-  .eyebrow-line .mono { display: none; }
-  .logs-hero h2 { margin-top: 34px; font-size: clamp(42px, 13vw, 60px); }
-  .logs-hero__metrics { grid-template-columns: 1fr; }
-  .logs-hero__metrics > div { display: flex; }
-  .logs-hero__footer { align-items: flex-start; flex-direction: column; }
-  .hero-link { margin-left: 0; }
-  .logs-console .logs-filter { align-items: stretch; flex-direction: column; }
-  .filter-item, .filter-date { width: 100%; }
-  .table-wrap::before { padding: 11px 14px; }
-}</style>
+</style>

@@ -53,6 +53,7 @@ export interface Account {
   note?: string
   login_username?: string
   has_login_credentials?: boolean
+  credential_method?: AccountAuthType | null
   auth_type?: AccountAuthType
   has_auth_data?: boolean
   proxy_mode?: AccountProxyMode

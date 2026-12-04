@@ -1,210 +1,122 @@
 <template>
   <UiLoading :show="loading">
-    <div class="settings-pane">
-      <div class="pane-head">
-        <div class="pane-heading">
-          <div class="pane-title"><SlidersHorizontal :size="15" />常规设置</div>
-          <div class="pane-desc">定时签到、健康检查、失败重试、告警阈值与日志保留策略</div>
+    <div class="settings-pane sign-config">
+      <header class="pane-head">
+        <h2 class="pane-title">签到设置</h2>
+        <div class="pane-actions">
+          <UiButton v-if="!loaded && !loading" size="small" @click="load">重新加载</UiButton>
+          <UiButton size="small" type="primary" :disabled="!loaded" :loading="saving" @click="saveSettings">保存设置</UiButton>
         </div>
-      </div>
+      </header>
 
-      <div class="settings-grid">
-        <section class="setting-card">
-          <header class="setting-card-head">
-            <span class="setting-card-icon is-signal"><Clock :size="16" /></span>
-            <div class="setting-card-heading">
-              <span class="setting-card-name">自动签到</span>
-              <span class="setting-card-hint">每天在指定时间批量签到</span>
-            </div>
-            <UiSwitch v-model:value="settings.auto_sign_enabled" size="small" />
-          </header>
-          <div class="setting-card-body">
-            <template v-if="settings.auto_sign_enabled">
-              <div class="setting-row">
-                <span class="setting-row-label">签到时间</span>
-                <UiTimeField v-model:value="signTimeValue" format="HH:mm" size="small" style="width: 104px;" />
-              </div>
-              <div class="setting-row" v-if="schedulerStatus.next_run">
-                <span class="setting-row-label">下次执行</span>
-                <UiTag size="small" type="info">{{ schedulerStatus.next_run }}</UiTag>
-              </div>
-            </template>
-            <p v-else class="setting-off">功能已关闭</p>
+      <div v-if="loaded" class="config-sheet">
+        <div class="config-row">
+          <div class="config-name">
+            <Clock :size="16" />
+            <span>自动签到</span>
           </div>
-        </section>
-
-        <section class="setting-card">
-          <header class="setting-card-head">
-            <span class="setting-card-icon is-ok"><Activity :size="16" /></span>
-            <div class="setting-card-heading">
-              <span class="setting-card-name">健康检查</span>
-              <span class="setting-card-hint">定期检查账号凭证是否仍然有效</span>
+          <div v-if="settings.auto_sign_enabled" class="config-inputs">
+            <span v-if="schedulerStatus.next_run" class="config-next tabular">下次 {{ schedulerStatus.next_run }}</span>
+            <div class="config-input" role="group" aria-label="签到时间">
+              <span>签到时间</span>
+              <UiTimeField v-model:value="signTimeValue" format="HH:mm" size="small" class="config-time" />
             </div>
-            <UiSwitch v-model:value="settings.health_check_enabled" size="small" />
-          </header>
-          <div class="setting-card-body">
-            <div v-if="settings.health_check_enabled" class="setting-row">
-              <span class="setting-row-label">检查间隔</span>
-              <div class="setting-row-control">
-                <UiNumberInput v-model:value="settings.health_check_interval" :min="1" :max="24" size="small" style="width: 76px;" />
-                <span class="setting-row-unit">小时</span>
-              </div>
-            </div>
-            <p v-else class="setting-off">功能已关闭</p>
           </div>
-        </section>
-
-        <section class="setting-card">
-          <header class="setting-card-head">
-            <span class="setting-card-icon is-warn"><RefreshCw :size="16" /></span>
-            <div class="setting-card-heading">
-              <span class="setting-card-name">失败重试</span>
-              <span class="setting-card-hint">定时签到失败后按间隔自动重试</span>
-            </div>
-            <UiSwitch v-model:value="settings.sign_retry_enabled" size="small" />
-          </header>
-          <div class="setting-card-body">
-            <template v-if="settings.sign_retry_enabled">
-              <div class="setting-row">
-                <span class="setting-row-label">最大次数</span>
-                <div class="setting-row-control">
-                  <UiNumberInput v-model:value="settings.sign_max_retries" :min="1" :max="10" size="small" style="width: 76px;" />
-                  <span class="setting-row-unit">次</span>
-                </div>
-              </div>
-              <div class="setting-row">
-                <span class="setting-row-label">重试间隔</span>
-                <div class="setting-row-control">
-                  <UiNumberInput v-model:value="settings.sign_retry_interval" :min="5" :max="120" size="small" style="width: 76px;" />
-                  <span class="setting-row-unit">分</span>
-                </div>
-              </div>
-            </template>
-            <p v-else class="setting-off">功能已关闭</p>
-          </div>
-        </section>
-
-        <section class="setting-card">
-          <header class="setting-card-head">
-            <span class="setting-card-icon is-info"><Bell :size="16" /></span>
-            <div class="setting-card-heading">
-              <span class="setting-card-name">签到推送</span>
-              <span class="setting-card-hint">定时签到与定时重试的结果汇总</span>
-            </div>
-            <UiSwitch v-model:value="settings.sign_notify_enabled" size="small" />
-          </header>
-          <div class="setting-card-body">
-            <template v-if="settings.sign_notify_enabled">
-              <div class="setting-stack">
-                <span class="setting-row-label">推送渠道</span>
-                <UiSelect
-                  v-model:value="settings.sign_notify_channel_ids"
-                  multiple
-                  size="small"
-                  :options="notifyChannelOptions"
-                  :loading="loadingChannels"
-                  placeholder="选择接收定时签到汇总的渠道"
-                  clearable
-                />
-              </div>
-              <p class="setting-note">仅定时签到和定时重试会发送汇总，手动签到不推送</p>
-            </template>
-            <p v-else class="setting-off">功能已关闭</p>
-          </div>
-        </section>
-
-        <section class="setting-card">
-          <header class="setting-card-head">
-            <span class="setting-card-icon is-bad"><TriangleAlert :size="16" /></span>
-            <div class="setting-card-heading">
-              <span class="setting-card-name">额度告警</span>
-              <span class="setting-card-hint">余额低于阈值时高亮提示</span>
-            </div>
-          </header>
-          <div class="setting-card-body">
-            <div class="setting-row">
-              <span class="setting-row-label">告警阈值</span>
-              <UiNumberInput
-                v-model:value="settings.quota_warning_threshold"
-                :min="0"
-                :precision="2"
-                size="small"
-                style="width: 104px;"
-              >
-                <template #prefix>$</template>
-              </UiNumberInput>
-            </div>
-            <p class="setting-note">低于该额度时，账号列表和仪表盘会显示红色高亮与告警提示</p>
-          </div>
-        </section>
-
-        <section class="setting-card">
-          <header class="setting-card-head">
-            <span class="setting-card-icon is-muted"><Archive :size="16" /></span>
-            <div class="setting-card-heading">
-              <span class="setting-card-name">日志保留</span>
-              <span class="setting-card-hint">超期记录与归档文件的自动清理</span>
-            </div>
-          </header>
-          <div class="setting-card-body">
-            <div class="setting-row">
-              <span class="setting-row-label">审计日志</span>
-              <div class="setting-row-control">
-                <UiNumberInput
-                  v-model:value="settings.audit_log_retention_days"
-                  :min="0"
-                  :max="365"
-                  size="small"
-                  style="width: 76px;"
-                />
-                <span class="setting-row-unit">天</span>
-              </div>
-            </div>
-            <div class="setting-row">
-              <span class="setting-row-label">系统日志</span>
-              <div class="setting-row-control">
-                <UiNumberInput
-                  v-model:value="settings.system_log_retention_days"
-                  :min="0"
-                  :max="365"
-                  size="small"
-                  style="width: 76px;"
-                />
-                <span class="setting-row-unit">天</span>
-              </div>
-            </div>
-            <p class="setting-note">每天 03:17 自动清理，0 表示不清理；也可在「日志」标签页手动清理</p>
-          </div>
-        </section>
-      </div>
-
-      <div class="settings-footer">
-        <div class="pane-note">
-          <Info />
-          <span>这里选择的渠道接收定时签到汇总；账号编辑里的渠道仅用于定时健康告警</span>
+          <UiSwitch v-model:value="settings.auto_sign_enabled" size="small" class="config-toggle" aria-label="自动签到" />
         </div>
-        <UiButton type="primary" @click="saveSettings" :loading="saving">
-          <template #icon><Save /></template>
-          保存设置
-        </UiButton>
+
+        <div class="config-row">
+          <div class="config-name"><RotateCcw :size="16" /><span>失败重试</span></div>
+          <div v-if="settings.sign_retry_enabled" class="config-inputs">
+            <div class="config-input">
+              <span>最多</span>
+              <UiNumberInput v-model:value="settings.sign_max_retries" aria-label="最大重试次数" :min="1" :max="10" size="small" />
+              <span>次</span>
+            </div>
+            <div class="config-input">
+              <span>间隔</span>
+              <UiNumberInput v-model:value="settings.sign_retry_interval" aria-label="重试间隔（分钟）" :min="5" :max="120" size="small" />
+              <span>分</span>
+            </div>
+          </div>
+          <UiSwitch v-model:value="settings.sign_retry_enabled" size="small" class="config-toggle" aria-label="失败重试" />
+        </div>
+
+        <div class="config-row">
+          <div class="config-name"><Send :size="16" /><span>定时签到推送</span></div>
+          <div v-if="settings.sign_notify_enabled" class="config-inputs">
+            <UiSelect
+              v-model:value="settings.sign_notify_channel_ids"
+              multiple
+              clearable
+              size="small"
+              :options="notifyChannelOptions"
+              :loading="loadingChannels"
+              placeholder="选择推送渠道"
+              aria-label="定时签到推送渠道"
+              class="config-channels"
+            />
+          </div>
+          <UiSwitch v-model:value="settings.sign_notify_enabled" size="small" class="config-toggle" aria-label="定时签到推送" />
+        </div>
+
+        <details class="config-more">
+          <summary class="config-more__summary"><ChevronRight :size="15" /><span>监控与日志保留</span></summary>
+          <div class="config-row">
+            <div class="config-name"><Activity :size="16" /><span>健康检查</span></div>
+            <div v-if="settings.health_check_enabled" class="config-inputs">
+              <div class="config-input">
+                <span>检查间隔</span>
+                <UiNumberInput v-model:value="settings.health_check_interval" aria-label="检查间隔（小时）" :min="1" :max="24" size="small" />
+                <span>小时</span>
+              </div>
+            </div>
+            <UiSwitch v-model:value="settings.health_check_enabled" size="small" class="config-toggle" aria-label="健康检查" />
+          </div>
+
+          <div class="config-row config-row--plain">
+            <div class="config-name"><TriangleAlert :size="16" /><span>额度告警</span></div>
+            <div class="config-inputs">
+              <div class="config-input">
+                <span>阈值（美元）</span>
+                <UiNumberInput v-model:value="settings.quota_warning_threshold" aria-label="额度告警阈值（美元）" :min="0" :step="0.01" size="small" />
+              </div>
+            </div>
+          </div>
+
+          <div class="config-row config-row--plain">
+            <div class="config-name"><Archive :size="16" /><span>日志保留</span></div>
+            <div class="config-inputs">
+              <div class="config-input">
+                <span>审计日志</span>
+                <UiNumberInput v-model:value="settings.audit_log_retention_days" aria-label="审计日志保留天数" :min="0" :max="365" size="small" />
+                <span>天</span>
+              </div>
+              <div class="config-input">
+                <span>系统日志</span>
+                <UiNumberInput v-model:value="settings.system_log_retention_days" aria-label="系统日志保留天数" :min="0" :max="365" size="small" />
+                <span>天</span>
+              </div>
+            </div>
+            <p class="config-note">每天 03:17 自动清理，0 天表示不清理。</p>
+          </div>
+        </details>
       </div>
+      <p v-else-if="!loading" class="config-note" role="status">设置读取失败，请重新加载。</p>
     </div>
   </UiLoading>
 </template>
 
 <script setup lang="ts">
-import { UiButton, UiLoading, UiNumberInput, UiSelect, UiSwitch, UiTag, UiTimeField } from '../../ui'
-import { ref, computed, onMounted, watch } from 'vue'
-import { Activity, Archive, Bell, Clock, Info, RefreshCw, Save, SlidersHorizontal, TriangleAlert } from 'lucide-vue-next'
+import { UiButton, UiLoading, UiNumberInput, UiSelect, UiSwitch, UiTimeField } from '../../ui'
+import { ref, computed, onActivated, onMounted } from 'vue'
+import { Activity, Archive, ChevronRight, Clock, RotateCcw, Send, TriangleAlert } from 'lucide-vue-next'
 import { notifyApi, settingsApi } from '../../api'
 import { apiError } from '../../utils/apiError'
 import type { NotifyChannel, SelectOption } from '../../types'
 
-const emit = defineEmits<{
-  (e: 'update:auto-sign-enabled', v: boolean): void
-}>()
-
-const loading = ref(false)
+const loading = ref(true)
+const loaded = ref(false)
 const saving = ref(false)
 const loadingChannels = ref(false)
 const notifyChannelOptions = ref<SelectOption<number>[]>([])
@@ -240,30 +152,34 @@ const signTimeValue = computed({
   }
 })
 
-watch(() => settings.value.auto_sign_enabled, v => emit('update:auto-sign-enabled', v))
-
 const load = async () => {
   loading.value = true
-  loadingChannels.value = true
   try {
-    const [settingsRes, schedulerRes, channelsRes] = await Promise.all([
-      settingsApi.get(),
-      settingsApi.getScheduler(),
-      notifyApi.getChannels()
-    ])
+    const [settingsRes, schedulerRes] = await Promise.all([settingsApi.get(), settingsApi.getScheduler()])
     if (settingsRes.data) {
       settings.value = { ...settings.value, ...settingsRes.data }
+      loaded.value = true
     }
-    if (schedulerRes.data) {
-      schedulerStatus.value = schedulerRes.data
-    }
-    notifyChannelOptions.value = (channelsRes.data || [])
+    if (schedulerRes.data) schedulerStatus.value = schedulerRes.data
+  } catch (e) {
+    window.$notify(apiError(e), 'error')
+  } finally {
+    loading.value = false
+  }
+}
+
+// Refresh channel choices on return from the channel manager without overwriting the draft.
+const loadChannels = async () => {
+  if (loadingChannels.value) return
+  loadingChannels.value = true
+  try {
+    const response = await notifyApi.getChannels()
+    notifyChannelOptions.value = (response.data || [])
       .filter((channel: NotifyChannel) => channel.is_enabled)
       .map((channel: NotifyChannel) => ({ label: channel.name, value: channel.id }))
   } catch (e) {
     window.$notify(apiError(e), 'error')
   } finally {
-    loading.value = false
     loadingChannels.value = false
   }
 }
@@ -289,162 +205,44 @@ const saveSettings = async () => {
   }
 }
 
-defineExpose({ load })
-
 onMounted(load)
+onActivated(loadChannels)
 </script>
 
 <style scoped>
-/**
- * 卡片网格：auto-fit + minmax 而不是写死两列 —— 侧栏折叠或超宽屏时
- * 会自动变三列，窄屏自动掉到一列，不用堆断点。
- */
-.settings-grid {
+.sign-config { container: config / inline-size; }
+.config-sheet { margin-top: -8px; }
+.config-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(288px, 1fr));
-  gap: var(--s3);
-}
-
-.setting-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 14px;
-  border: 1px solid var(--line-faint);
-  border-radius: var(--r-lg);
-  background: var(--surface-raised);
-  transition: border-color var(--transition-normal), box-shadow var(--transition-normal);
-}
-
-.setting-card:hover {
-  border-color: var(--line);
-  box-shadow: var(--lift-2);
-}
-
-.setting-card-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-/* 图标用语义色的 wash 底 —— 六张卡各自一个色相，扫一眼就能定位 */
-.setting-card-icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--r-md);
-}
-
-.setting-card-icon.is-signal { background: var(--signal-wash); color: var(--signal-deep); }
-.setting-card-icon.is-ok { background: var(--ok-wash); color: var(--ok); }
-.setting-card-icon.is-warn { background: var(--warn-wash); color: var(--warn); }
-.setting-card-icon.is-info { background: var(--info-wash); color: var(--info); }
-.setting-card-icon.is-bad { background: var(--bad-wash); color: var(--bad); }
-.setting-card-icon.is-muted { background: var(--surface-sunken); color: var(--ink-muted); }
-
-.setting-card-heading {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding-top: 1px;
-}
-
-.setting-card-name {
-  color: var(--ink-max);
-  font-size: var(--fn-md);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--track-tight);
-}
-
-.setting-card-hint {
-  color: var(--ink-faint);
-  font-size: var(--fn-xs);
-  line-height: 1.45;
-}
-
-.setting-card-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line-faint);
-}
-
-.setting-row {
-  display: flex;
+  grid-template-columns: minmax(148px, 1fr) minmax(0, max-content) 38px;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  min-height: 28px;
+  gap: 5px 14px;
+  min-height: 59px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line-faint);
 }
-
-.setting-row-label {
-  color: var(--ink);
-  font-size: var(--fn-sm);
-  font-weight: var(--weight-medium);
-}
-
-.setting-row-control {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.setting-row-unit {
-  color: var(--ink-faint);
-  font-size: var(--fn-xs);
-}
-
-.setting-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.setting-note {
-  color: var(--ink-faint);
-  font-size: var(--fn-xs);
-  line-height: var(--leading-loose);
-}
-
-/* 关闭态：只留一行灰字，卡片高度不塌，网格行高保持一致 */
-.setting-off {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  color: var(--ink-ghost);
-  font-size: var(--fn-sm);
-}
-
-.setting-off::before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  border-radius: var(--r-full);
-  background: var(--ink-ghost);
-}
-
-.settings-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  padding-top: var(--s4);
-  border-top: 1px solid var(--line-faint);
-}
-
-.settings-footer .pane-note { flex: 1; }
-
-@media (max-width: 560px) {
-  .settings-footer {
-    flex-direction: column;
-    align-items: stretch;
-  }
+.config-name { display: flex; align-items: center; gap: 9px; color: var(--ink-max); font-size: var(--fn-md); font-weight: 620; }
+.config-name svg { flex: none; color: var(--ink-muted); }
+.config-inputs { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; grid-column: 2; grid-row: 1; min-width: 0; }
+.config-toggle { grid-column: 3; grid-row: 1; justify-self: end; }
+.config-input { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-muted); font-size: var(--fn-sm); white-space: nowrap; }
+.config-input :deep(.num) { width: 73px; }
+.config-time { width: 92px; }
+.config-channels { width: 260px; max-width: 100%; }
+.config-next { color: var(--ink-muted); font-size: var(--fn-xs); overflow-wrap: anywhere; }
+.config-more__summary { display: flex; align-items: center; gap: 7px; min-height: 42px; padding: 6px 4px; color: var(--ink-muted); font-size: var(--fn-sm); font-weight: 600; cursor: pointer; list-style: none; }
+.config-more__summary::-webkit-details-marker { display: none; }
+.config-more__summary:hover, .config-more[open] .config-more__summary { color: var(--signal-deep); }
+.config-more[open] .config-more__summary svg { transform: rotate(90deg); }
+.config-more[open] .config-more__summary { border-bottom: 1px solid var(--line-faint); }
+.config-more .config-row:last-child { border-bottom: 0; }
+.config-row--plain .config-inputs { grid-column: 2 / -1; }
+.config-note { grid-column: 1 / -1; margin: 0; color: var(--ink-muted); font-size: var(--fn-xs); }
+.config-row .config-note { text-align: right; }
+@container config (max-width: 560px) {
+  .config-row { grid-template-columns: minmax(0, 1fr) auto; min-height: 48px; gap: 8px; padding-block: 9px; }
+  .config-toggle { grid-column: 2; }
+  .config-inputs, .config-row--plain .config-inputs { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
+  .config-row .config-note { text-align: left; }
 }
 </style>

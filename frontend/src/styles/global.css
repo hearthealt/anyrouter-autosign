@@ -219,8 +219,6 @@
   border-bottom: 1px solid var(--line-faint);
 }
 
-.pane-heading { min-width: 0; }
-
 .pane-title {
   display: flex;
   align-items: center;
@@ -234,14 +232,6 @@
 .pane-title svg {
   flex: 0 0 auto;
   color: var(--signal-deep);
-}
-
-.pane-desc {
-  margin-top: 4px;
-  max-width: 640px;
-  color: var(--ink-muted);
-  font-size: var(--fn-xs);
-  line-height: var(--leading-loose);
 }
 
 .pane-actions {
@@ -725,4 +715,79 @@
 
   .filter-strip .filter-actions .ui-btn { flex: 1 1 auto; justify-content: center; }
   .page-toolbar__actions .ui-btn { flex: 1 1 auto; justify-content: center; }
+}
+
+/* Desktop workspace: common page alignment and panel anatomy. */
+.work-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-width: 0;
+  min-height: 36px;
+}
+.work-heading h1 {
+  font-size: clamp(22px, 2.2vw, 28px);
+  font-weight: 690;
+  letter-spacing: -.025em;
+}
+.work-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.work-actions > .ui-btn { border-radius: 8px; }
+.work-panel { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
+.work-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 7px 13px; min-height: 57px; padding: 12px 20px; }
+.work-panel-head h2 { font-size: 15px; font-weight: 660; }
+
+/* List pages keep filters directly above the data they control. */
+.list-page { display: grid; gap: 14px; min-width: 0; }
+.list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line-faint);
+  min-width: 0;
+}
+.list-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.list-filter { flex: 0 1 118px; min-width: 0; }
+.list-filter--search { flex: 0 1 264px; }
+.list-filter--search .ui-input__control { min-width: 0; }
+.list-clear.ui-btn { padding-inline: 7px; color: var(--signal-deep); }
+.list-toolbar .ui-input, .list-toolbar .ui-select__field, .list-toolbar .dr__field { border-radius: 6px; }
+.list-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--ink-muted); font-size: var(--fn-sm); font-variant-numeric: tabular-nums; }
+.list-summary > span { white-space: nowrap; }
+.list-summary strong { color: var(--ink-max); font-weight: 630; }
+.list-summary .is-success strong { color: var(--ok); }
+.list-summary .is-error strong { color: var(--bad); }
+
+.status-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; }
+.status-filter {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-height: 30px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--fn-sm);
+  font-weight: 560;
+  white-space: nowrap;
+}
+.status-filter:hover { background: var(--surface-hover); color: var(--ink-max); }
+.status-filter[aria-pressed='true'] { background: var(--signal-wash); color: var(--signal-deep); }
+.status-filter__count { font-size: var(--fn-xs); font-weight: 630; font-variant-numeric: tabular-nums; }
+.status-filter__dot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: var(--ink-faint); }
+.status-filter__dot.is-success { background: var(--ok); }
+.status-filter__dot.is-error { background: var(--bad); }
+
+@media (max-width: 600px) {
+  .list-toolbar { padding-inline: 10px; }
+  .list-filters { flex-basis: 100%; }
+  .list-filter { flex: 1 1 105px; }
+  .list-filter--search { flex-basis: 100%; }
+  .status-filter { padding-inline: 6px; }
 }

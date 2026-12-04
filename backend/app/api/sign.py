@@ -2,9 +2,11 @@
 签到 API
 """
 import logging
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
+from typing import Literal, Optional
+
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import asc, desc
+from sqlalchemy import asc, case, desc, func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -249,42 +251,37 @@ def get_all_sign_logs(
     end_date: str = None,
     sort_by: str = "sign_time",
     sort_order: str = "desc",
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    status: Optional[Literal["success", "already_signed", "failed"]] = None,
 ):
-    """获取所有签到日志"""
-
-    def build_base_query():
-        """构建基础查询条件"""
-        q = db.query(SignLog).join(Account, Account.id == SignLog.account_id)
-        if account_id:
-            q = q.filter(SignLog.account_id == account_id)
-        if start_date:
-            q = q.filter(SignLog.sign_time >= datetime.fromisoformat(start_date))
-        if end_date:
-            q = q.filter(SignLog.sign_time < datetime.fromisoformat(end_date + " 23:59:59"))
-        return q
-
+    """获取所有签到日志，旧客户端仍可用 success 布尔值筛选。"""
     query = db.query(SignLog, Account, Platform).join(
         Account, Account.id == SignLog.account_id
-    ).outerjoin(
-        Platform, Platform.id == Account.platform_id
-    )
+    ).outerjoin(Platform, Platform.id == Account.platform_id)
     if account_id:
         query = query.filter(SignLog.account_id == account_id)
-    if success is not None:
+    try:
+        if start_date:
+            query = query.filter(SignLog.sign_time >= datetime.fromisoformat(start_date))
+        if end_date:
+            end = datetime.combine(date.fromisoformat(end_date) + timedelta(days=1), time.min)
+            query = query.filter(SignLog.sign_time < end)
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail="签到日期格式错误") from exc
+
+    states = ("success", "already_signed", "failed")
+    effective_status = case(
+        (SignLog.status.in_(states), SignLog.status),
+        (SignLog.success.is_(True), "success"),
+        else_="failed",
+    )
+    if status is not None:
+        query = query.filter(effective_status == status)
+    elif success is not None:
         query = query.filter(SignLog.success == success)
-    if start_date:
-        query = query.filter(SignLog.sign_time >= datetime.fromisoformat(start_date))
-    if end_date:
-        query = query.filter(SignLog.sign_time < datetime.fromisoformat(end_date + " 23:59:59"))
 
-    stats_query = build_base_query()
-    if success is not None:
-        stats_query = stats_query.filter(SignLog.success == success)
-
-    total = query.count()
-    success_count = stats_query.filter(SignLog.success == True).count()
-    fail_count = stats_query.filter(SignLog.success == False).count()
+    counts = dict(query.with_entities(effective_status, func.count(SignLog.id)).group_by(effective_status).all())
+    total = sum(counts.values())
 
     normalized_order = (sort_order or "desc").lower()
     is_desc = normalized_order.startswith("desc")
@@ -294,7 +291,7 @@ def get_all_sign_logs(
     elif sort_by == "platform":
         sort_column = Platform.name
     elif sort_by == "status":
-        sort_column = SignLog.status
+        sort_column = effective_status
     elif sort_by == "reward":
         sort_column = SignLog.reward_quota
     else:
@@ -318,7 +315,7 @@ def get_all_sign_logs(
             "reward_display": log.reward_display or format_quota(log.reward_quota),
             "reward_unit": log.reward_unit or "quota",
             "retry_count": log.retry_count,
-            "status": log.status,
+            "status": log.status if log.status in states else ("success" if log.success else "failed"),
             "platform": {
                 "id": platform.id,
                 "name": platform.name,
@@ -332,8 +329,9 @@ def get_all_sign_logs(
     return ApiResponse(success=True, data={
         "items": items,
         "total": total,
-        "success_count": success_count,
-        "fail_count": fail_count,
+        "success_count": counts.get("success", 0),
+        "fail_count": counts.get("failed", 0),
+        "already_signed_count": counts.get("already_signed", 0),
         "page": page,
         "size": size
     })

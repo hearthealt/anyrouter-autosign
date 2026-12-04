@@ -2,7 +2,7 @@ import axios from 'axios'
 import { getToken, removeToken } from '../utils/auth'
 import router from '../router'
 import { ApiError, apiError } from '../utils/apiError'
-import type { AccountAuthType, AccountProxyMode, PlatformAdapterType } from '../types'
+import type { AccountAuthType, AccountProxyMode, AccountStatistics, ApiResponse, AuditLog, DailyStatistics, MonthlyStatistics, PlatformAdapterType, SignLog, StatisticsOverview } from '../types'
 
 const api = axios.create({
   baseURL: '/api/v1',
@@ -162,6 +162,7 @@ export const signApi = {
     size?: number
     account_id?: number
     success?: boolean
+    status?: SignLog["status"]
     start_date?: string
     end_date?: string
     sort_by?: string
@@ -223,16 +224,16 @@ export const backupApi = {
 
 // 统计 API
 export const statisticsApi = {
-  getOverview: () => api.get('/statistics/overview'),
+  getOverview: () => api.get<unknown, ApiResponse<StatisticsOverview>>('/statistics/overview'),
   getDaily: (days = 30, startDate?: string, endDate?: string) => {
     const params: any = { days }
     if (startDate) params.start_date = startDate
     if (endDate) params.end_date = endDate
-    return api.get('/statistics/daily', { params })
+    return api.get<unknown, ApiResponse<DailyStatistics[]>>('/statistics/daily', { params })
   },
-  getMonthly: (months = 12) => api.get('/statistics/monthly', { params: { months } }),
+  getMonthly: (months = 12) => api.get<unknown, ApiResponse<MonthlyStatistics[]>>('/statistics/monthly', { params: { months } }),
   getAccounts: (params?: { page?: number; size?: number; sort_by?: string }) =>
-    api.get('/statistics/accounts', { params }),
+    api.get<unknown, ApiResponse<{ items: AccountStatistics[]; total: number; page: number; size: number }>>('/statistics/accounts', { params }),
   export: (params?: { start_date?: string; end_date?: string; format?: string }) =>
     api.get('/statistics/export', { params })
 }
@@ -257,19 +258,22 @@ export const auditApi = {
     start_date?: string
     end_date?: string
     keyword?: string
-  }) => api.get('/audit/logs', { params }),
-  getActions: () => api.get('/audit/actions'),
-  cleanup: (data: { before_days?: number | null }) => api.post('/audit/cleanup', data),
+    before_days?: number
+  }) => api.get<unknown, ApiResponse<{ items: (AuditLog & { action_name: string })[]; total: number }>>('/audit/logs', { params }),
+  getActions: () => api.get<unknown, ApiResponse<{ value: string; label: string }[]>>('/audit/actions'),
+  cleanup: (data: { before_days?: number | null }) => api.post<unknown, ApiResponse<{ deleted: number }>>('/audit/cleanup', data),
   export: (params?: {
     action?: string
     start_date?: string
     end_date?: string
+    keyword?: string
     format?: 'json' | 'csv'
   }) => {
     const queryParams = new URLSearchParams()
     if (params?.action) queryParams.append('action', params.action)
     if (params?.start_date) queryParams.append('start_date', params.start_date)
     if (params?.end_date) queryParams.append('end_date', params.end_date)
+    if (params?.keyword) queryParams.append('keyword', params.keyword)
     if (params?.format) queryParams.append('format', params.format)
     return `/api/v1/audit/export?${queryParams.toString()}`
   }
@@ -289,7 +293,7 @@ export const logsApi = {
     return `/api/v1/logs/download/${filename}`
   },
   clear: (filename: string) => api.delete(`/logs/${filename}`),
-  cleanup: (data: { before_days?: number | null }) => api.post('/logs/cleanup', data)
+  cleanup: (data: { before_days?: number | null }) => api.post<unknown, { message?: string }>('/logs/cleanup', data)
 }
 
 // 系统信息与更新 API

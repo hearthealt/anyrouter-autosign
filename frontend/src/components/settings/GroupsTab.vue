@@ -2,10 +2,7 @@
   <UiLoading :show="loading">
     <div class="settings-pane">
       <div class="pane-head">
-        <div class="pane-heading">
-          <div class="pane-title"><FolderOpen :size="15" />账号分组</div>
-          <div class="pane-desc">创建分组来组织和管理账号，分组颜色会显示在账号列表里</div>
-        </div>
+        <h2 class="pane-title">账号分组</h2>
         <div class="pane-actions">
           <UiButton type="primary" size="small" @click="showAddGroupModal">
             <template #icon><Plus /></template>

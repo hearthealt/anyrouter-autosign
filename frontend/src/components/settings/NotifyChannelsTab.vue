@@ -2,10 +2,7 @@
   <UiLoading :show="loading">
     <div class="settings-pane">
       <div class="pane-head">
-        <div class="pane-heading">
-          <div class="pane-title"><Bell :size="15" />推送渠道</div>
-          <div class="pane-desc">配置定时签到汇总与健康告警通知方式，支持多种推送渠道</div>
-        </div>
+        <h2 class="pane-title">推送渠道</h2>
         <div class="pane-actions">
           <UiButton type="primary" size="small" @click="showAddChannelModal">
             <template #icon><Plus /></template>
@@ -308,7 +305,7 @@ onMounted(load)
 <style scoped>
 .channel-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 268px), 1fr));
   gap: var(--s3);
 }
 

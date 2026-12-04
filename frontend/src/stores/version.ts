@@ -5,75 +5,107 @@ import { apiError } from '../utils/apiError'
 import { isNewerVersion, normalizeVersionTag } from '../utils/version'
 import type { LatestVersionInfo, VersionInfo } from '../types'
 
-/**
- * 版本状态。侧边栏的版本标签和设置页「关于」共用，避免重复请求。
- */
+const AUTO_CHECK_KEY = 'anyrouter-auto-check-updates'
+export const AUTO_CHECK_INTERVAL_HOURS = 12
+const CHECK_INTERVAL = AUTO_CHECK_INTERVAL_HOURS * 60 * 60 * 1000
+const RETRY_INTERVAL = 30 * 60 * 1000
+
+function readAutoCheckPreference() {
+  try {
+    return localStorage.getItem(AUTO_CHECK_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
 export const useVersionStore = defineStore('version', () => {
   const info = ref<VersionInfo | null>(null)
   const latestVersion = ref('')
   const changelog = ref('')
-  /** 取云端版本失败的可读原因 */
   const error = ref('')
-  const checked = ref(false)
+  const lastCheckedAt = ref<number | null>(null)
+  const autoCheckEnabled = ref(readAutoCheckPreference())
   const loading = ref(false)
   const checking = ref(false)
+  let versionRequest: Promise<void> | undefined
+  let latestRequest: Promise<void> | undefined
 
+  const checked = computed(() => lastCheckedAt.value !== null)
   const currentTag = computed(() => normalizeVersionTag(info.value?.version))
   const latestTag = computed(() => normalizeVersionTag(latestVersion.value))
   const hasNewVersion = computed(() => isNewerVersion(latestTag.value, currentTag.value))
 
-  const loadVersion = async () => {
-    if (loading.value) return
-    loading.value = true
+  function setAutoCheckEnabled(enabled: boolean) {
+    autoCheckEnabled.value = enabled
     try {
-      const res = await systemApi.getVersion()
-      info.value = res.data as VersionInfo
-    } finally {
-      loading.value = false
+      localStorage.setItem(AUTO_CHECK_KEY, enabled ? 'on' : 'off')
+    } catch {
+      // The preference is still usable for this session when storage is blocked.
     }
   }
 
-  /** 检查云端版本；失败不抛出，原因写进 error 由调用方决定是否提示 */
-  const checkLatest = async () => {
-    // App.vue 挂载时和「关于」标签打开时可能同时触发，避免重复请求 GitHub
-    if (checking.value) return
+  function loadVersion() {
+    if (versionRequest) return versionRequest
+    loading.value = true
+    versionRequest = Promise.resolve().then(() => systemApi.getVersion()).then(res => {
+      info.value = res.data as VersionInfo
+    }).finally(() => {
+      versionRequest = undefined
+      loading.value = false
+    })
+    return versionRequest
+  }
+
+  // Manual and scheduled checks share an in-flight request and the latest result.
+  function checkLatest() {
+    if (latestRequest) return latestRequest
     checking.value = true
     error.value = ''
-    try {
-      const res = await systemApi.getLatestVersion()
-      const data = res.data as LatestVersionInfo
-      checked.value = true
-
-      if (data.error) {
+    latestRequest = (async () => {
+      try {
+        // Re-read the running version in case the server was upgraded elsewhere.
+        await loadVersion()
+        const response = await systemApi.getLatestVersion()
+        const data = response.data as LatestVersionInfo | undefined
+        if (!currentTag.value || data?.error || !data?.version?.trim()) {
+          throw new Error(data?.error || '未能取得可用的版本信息')
+        }
+        latestVersion.value = data.version
+        changelog.value = data.changelog || ''
+      } catch (e) {
         latestVersion.value = ''
         changelog.value = ''
-        error.value = data.error
-        return
+        error.value = apiError(e, '检查更新失败')
+      } finally {
+        lastCheckedAt.value = Date.now()
+        latestRequest = undefined
+        checking.value = false
       }
+    })()
+    return latestRequest
+  }
 
-      latestVersion.value = data.version || ''
-      changelog.value = data.changelog || ''
-    } catch (e) {
-      latestVersion.value = ''
-      changelog.value = ''
-      error.value = apiError(e, '检查更新失败')
-    } finally {
-      checking.value = false
-    }
+  function checkIfDue(now = Date.now()) {
+    if (!autoCheckEnabled.value || checking.value) return
+    const elapsed = lastCheckedAt.value === null ? Infinity : now - lastCheckedAt.value
+    if (elapsed >= (error.value ? RETRY_INTERVAL : CHECK_INTERVAL) || elapsed < 0) return checkLatest()
   }
 
   return {
     info,
-    latestVersion,
     changelog,
     error,
     checked,
+    lastCheckedAt,
+    autoCheckEnabled,
     loading,
     checking,
     currentTag,
     latestTag,
     hasNewVersion,
+    setAutoCheckEnabled,
     loadVersion,
-    checkLatest
+    checkLatest,
+    checkIfDue,
   }
 })

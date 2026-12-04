@@ -8,7 +8,7 @@
   >
     <template #trigger>
       <UiBadge :value="unreadCount" :max="99" :show="unreadCount > 0" :offset="[-2, 4]">
-        <UiButton quaternary size="small" class="icon-btn" aria-label="通知中心">
+        <UiButton quaternary size="small" class="icon-btn notification-trigger" aria-label="通知中心">
           <template #icon><Bell :size="16" /></template>
         </UiButton>
       </UiBadge>

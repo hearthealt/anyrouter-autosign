@@ -23,6 +23,8 @@ class Account(Base):
 
     # 通用平台账号标识与认证数据。auth_data 存储 JSON 文本，API 不回传明文。
     external_user_id = Column(String(255), nullable=True)
+    # New API 用户选择的方式；none 表示账号密码 / 手填 Session Cookie。
+    credential_method = Column(String(30), nullable=True)
     auth_type = Column(String(30), nullable=True)
     auth_data = Column(Text, nullable=True)
     username = Column(String(100), nullable=True)

@@ -1,346 +1,244 @@
 <template>
-  <UiLoading :show="loading">
-    <div class="settings-pane">
-      <div class="pane-head">
-        <div class="pane-heading">
-          <div class="pane-title"><ScrollText :size="15" />审计日志</div>
-          <div class="pane-desc">记录系统中的所有敏感操作，包括登录、账号变更等</div>
-        </div>
-        <div class="pane-actions">
-          <UiButton size="small" @click="exportAuditLogs">
-            <template #icon><Download /></template>
-            导出
-          </UiButton>
-          <UiButton size="small" type="error" ghost @click="openCleanup">
-            <template #icon><Trash2 /></template>
-            清理
-          </UiButton>
-        </div>
+  <div class="settings-pane audit-pane">
+    <header class="pane-head">
+      <h2 class="pane-title">审计日志</h2>
+      <div class="pane-actions">
+        <UiButton size="small" :loading="exporting" :disabled="loading || !!loadError" @click="exportAuditLogs">
+          <template #icon><Download :size="14" aria-hidden="true" /></template>
+          导出
+        </UiButton>
+        <UiButton size="small" type="error" ghost @click="showCleanup = true">
+          <template #icon><Trash2 :size="14" aria-hidden="true" /></template>
+          清理
+        </UiButton>
       </div>
+    </header>
 
-      <div class="pane-toolbar filter-strip">
-        <UiSelect
-          v-model:value="filters.action"
-          :options="actionOptions"
-          placeholder="操作类型"
-          clearable
-          class="filter-field"
-          size="small"
-        />
-        <UiDateRange
-          v-model:value="filters.dateRange"
-          type="daterange"
-          clearable
-          size="small"
-          class="filter-field--lg"
-        />
-        <UiInput
-          v-model:value="filters.keyword"
-          placeholder="搜索关键词"
-          clearable
-          size="small"
-          class="filter-search"
-          @keyup.enter="load"
-        />
-        <div class="filter-actions">
-          <UiButton size="small" type="primary" @click="load">
-            <template #icon><Search /></template>
+    <section class="audit-panel work-panel" aria-label="审计日志列表">
+      <form class="list-toolbar audit-filters" aria-label="审计日志筛选" @submit.prevent="applyFilters">
+        <UiInput v-model:value="filters.keyword" placeholder="搜索关键词" aria-label="关键词" clearable size="small" class="audit-keyword" />
+        <UiSelect v-model:value="filters.action" :options="actionOptions" placeholder="全部操作" aria-label="操作类型" clearable size="small" />
+        <UiDateRange v-model:value="filters.dateRange" placeholder="全部日期" aria-label="日期范围" clearable size="small" class="audit-date" />
+        <div class="audit-actions">
+          <UiButton size="small" native-type="submit" type="primary">
+            <template #icon><Search :size="14" aria-hidden="true" /></template>
             查询
           </UiButton>
+          <UiButton v-if="canClear" size="small" quaternary @click="clearFilters">清除</UiButton>
         </div>
+      </form>
+
+      <div v-if="loadError && !loading" class="audit-state" role="status">
+        <span>{{ loadError }}</span> <UiButton size="small" @click="load(failedPage)">重试</UiButton>
       </div>
+      <DataGrid v-else-if="loading || logs.length" :columns="columns" :data="logs" :row-key="row => row.id"
+        :compact="{ title: 'action_name', preview: ['username', 'created_at'] }" :loading="loading" :bordered="false" :scroll-x="900" size="small" />
+      <div v-else class="audit-state" role="status">{{ hasAppliedFilters ? '没有匹配的审计日志' : '暂无审计日志' }}</div>
 
-      <DataGrid
-        :columns="columns"
-        :data="logs"
-        :loading="loading"
-        :bordered="false"
-        size="small"
-      />
+      <footer v-if="pagination.total && !loadError" class="audit-footer">
+        <UiPagination :page="pagination.page" :page-size="pagination.size" :item-count="pagination.total" :page-sizes="[10, 20, 50, 100]"
+          :disabled="loading" @update:page="load" @update:page-size="changePageSize" />
+      </footer>
+    </section>
 
-      <div v-if="pagination.itemCount > 0" class="pagination-wrap">
-        <UiPagination
-          v-model:page="pagination.page"
-          v-model:page-size="pagination.pageSize"
-          :item-count="pagination.itemCount"
-          :page-sizes="pagination.pageSizes"
-          show-size-picker
-          size="small"
-          @update:page="handlePageChange"
-          @update:page-size="handlePageSizeChange"
-        />
-      </div>
-    </div>
-
-    <UiModal
-      v-model:show="showCleanup"
-      title="清理审计日志"
-      size="sm"
-      negative-text="取消"
-      positive-text="确认清理"
-      positive-tone="error"
-      :positive-loading="cleaning"
-      @positive-click="confirmCleanup"
-    >
+    <UiModal v-model:show="showCleanup" title="清理审计日志" size="sm" :closable="!cleaning" :close-on-esc="!cleaning" :mask-closable="false">
       <div class="cleanup-body">
-        <div class="cleanup-field">
-          <span class="cleanup-label">清理范围</span>
-          <UiSelect
-            v-model:value="cleanupScope"
-            :options="cleanupOptions"
-            size="small"
-          />
-        </div>
-        <p class="cleanup-impact">
-          <template v-if="cleanupPreview === null">正在统计影响范围…</template>
-          <template v-else-if="cleanupPreview === 0">该范围内没有记录，无需清理。</template>
-          <template v-else>将删除 <strong>{{ cleanupPreview.toLocaleString() }}</strong> 条记录，此操作不可撤销。</template>
-        </p>
-        <p class="cleanup-note">
-          清理动作本身会记录一条审计日志，保留操作痕迹。
+        <label class="cleanup-field">
+          <span>清理范围</span>
+          <UiSelect v-model:value="cleanupScope" :options="cleanupOptions" size="small" aria-label="清理范围" :disabled="cleaning" />
+        </label>
+        <p class="cleanup-impact" role="status">
+          <template v-if="previewError">无法统计影响范围。 <UiButton size="tiny" @click="loadCleanupPreview">重试</UiButton></template>
+          <template v-else-if="cleanupPreview === null">正在统计影响范围…</template>
+          <template v-else-if="cleanupPreview === 0">该范围内没有记录。</template>
+          <template v-else>预计删除 <strong>{{ cleanupPreview.toLocaleString() }}</strong> 条记录，不可撤销。</template>
         </p>
       </div>
+      <template #footer>
+        <UiButton size="small" :disabled="cleaning" @click="showCleanup = false">取消</UiButton>
+        <UiButton size="small" type="error" :disabled="!cleanupPreview || previewError" :loading="cleaning" @click="confirmCleanup">确认清理</UiButton>
+      </template>
     </UiModal>
-  </UiLoading>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { DataGrid, UiButton, UiDateRange, UiInput, UiLoading, UiModal, UiPagination, UiSelect } from '../../ui'
-import { ref, watch, onMounted } from 'vue'
-import { Download, ScrollText, Search, Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Download, Search, Trash2 } from 'lucide-vue-next'
 import { auditApi } from '../../api'
-import { getToken } from '../../utils/auth'
+import { useFormat, useViewRefresh } from '../../composables'
+import type { AuditLog } from '../../types'
+import { DataGrid, UiButton, UiDateRange, UiInput, UiModal, UiPagination, UiSelect, type GridColumns } from '../../ui'
 import { apiError } from '../../utils/apiError'
+import { getToken } from '../../utils/auth'
 
-const loading = ref(false)
-const logs = ref<any[]>([])
-const filters = ref({
-  action: null as string | null,
-  dateRange: null as [number, number] | null,
-  keyword: ''
-})
-const pagination = ref({
-  page: 1,
-  pageSize: 10,
-  itemCount: 0,
-  pageSizes: [10, 20, 50, 100]
-})
+type AuditRow = AuditLog & { action_name: string }
+type Filters = Pick<NonNullable<Parameters<typeof auditApi.getLogs>[0]>, 'action' | 'keyword' | 'start_date' | 'end_date'>
+const emptyFilters = () => ({ action: null as string | null, dateRange: null as [number, number] | null, keyword: '' })
+const { formatDate } = useFormat()
+const loading = ref(true)
+const exporting = ref(false)
+const loadError = ref('')
+const logs = ref<AuditRow[]>([])
+const filters = ref(emptyFilters())
+const appliedFilters = ref<Filters>({})
+const hasAppliedFilters = computed(() => Object.keys(appliedFilters.value).length > 0)
+const canClear = computed(() => hasAppliedFilters.value || filters.value.action || filters.value.dateRange || filters.value.keyword)
+const pagination = ref({ page: 1, size: 10, total: 0 })
 const actionOptions = ref<{ label: string; value: string }[]>([])
+let listRequest = 0
+let failedPage = 1
 
 const showCleanup = ref(false)
 const cleaning = ref(false)
-/** 0 表示清空全部 */
 const cleanupScope = ref(30)
-/** null 表示预估仍在加载 */
 const cleanupPreview = ref<number | null>(null)
+const previewError = ref(false)
+let previewRequest = 0
 const cleanupOptions = [
-  { label: '保留最近 7 天', value: 7 },
-  { label: '保留最近 30 天', value: 30 },
-  { label: '保留最近 90 天', value: 90 },
-  { label: '清空全部', value: 0 }
+  { label: '保留最近 7 天', value: 7 }, { label: '保留最近 30 天', value: 30 },
+  { label: '保留最近 90 天', value: 90 }, { label: '清空全部', value: 0 },
+]
+const columns: GridColumns<AuditRow> = [
+  { title: '时间', key: 'created_at', width: 155, render: row => row.created_at?.replace('T', ' ').slice(0, 19) || '—' },
+  { title: '操作类型', key: 'action_name', width: 110, ellipsis: true },
+  { title: '操作用户', key: 'username', width: 110, ellipsis: true },
+  { title: '目标', key: 'target', width: 150, ellipsis: true, render: row => row.target_name && row.target_name !== '-' ? row.target_name : row.target_type || '—' },
+  { title: '详情', key: 'detail', ellipsis: { tooltip: true }, render: row => !row.detail ? '—' : typeof row.detail === 'string' ? row.detail : JSON.stringify(row.detail) },
+  { title: 'IP 地址', key: 'ip_address', width: 130, ellipsis: true },
 ]
 
-const columns = [
-  {
-    title: '时间',
-    key: 'created_at',
-    width: 160,
-    render: (row: any) => row.created_at?.replace('T', ' ').substring(0, 19) || '-'
-  },
-  { title: '操作类型', key: 'action_name', width: 120, ellipsis: true },
-  { title: '操作用户', key: 'username', width: 120, ellipsis: true, render: (row: any) => row.username || '-' },
-  {
-    title: '目标',
-    key: 'target',
-    width: 180,
-    ellipsis: true,
-    render: (row: any) => row.target_name ? `${row.target_type || ''}: ${row.target_name}` : (row.target_type || '-')
-  },
-  {
-    title: '详情',
-    key: 'detail',
-    width: 280,
-    ellipsis: { tooltip: true },
-    render: (row: any) => {
-      if (!row.detail) return '-'
-      try {
-        const detail = typeof row.detail === 'string' ? JSON.parse(row.detail) : row.detail
-        return JSON.stringify(detail)
-      } catch {
-        return row.detail
-      }
-    }
-  },
-  { title: 'IP 地址', key: 'ip_address', width: 130, ellipsis: true, render: (row: any) => row.ip_address || '-' }
-]
-
-const load = async () => {
+function applyFilters() {
+  const { action, dateRange, keyword } = filters.value
+  appliedFilters.value = {
+    ...(action ? { action } : {}),
+    ...(dateRange ? { start_date: formatDate(dateRange[0]), end_date: formatDate(dateRange[1]) } : {}),
+    ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
+  }
+  void load(1)
+}
+function clearFilters() {
+  filters.value = emptyFilters()
+  applyFilters()
+}
+async function load(page = pagination.value.page) {
+  const request = ++listRequest
+  const params = { ...appliedFilters.value, page, size: pagination.value.size }
   loading.value = true
+  loadError.value = ''
   try {
-    const params: any = {
-      page: pagination.value.page,
-      size: pagination.value.pageSize
+    let res = await auditApi.getLogs(params)
+    if (request !== listRequest) return
+    if (!res.success) throw new Error(apiError(res, '加载审计日志失败'))
+    const total = res.data?.total || 0
+    const lastPage = Math.max(1, Math.ceil(total / params.size))
+    if (page > lastPage) {
+      page = lastPage
+      if (total) res = await auditApi.getLogs({ ...params, page })
     }
-    if (filters.value.action) params.action = filters.value.action
-    if (filters.value.dateRange) {
-      params.start_date = new Date(filters.value.dateRange[0]).toISOString().split('T')[0]
-      params.end_date = new Date(filters.value.dateRange[1]).toISOString().split('T')[0]
-    }
-    if (filters.value.keyword) params.keyword = filters.value.keyword
-
-    const res = await auditApi.getLogs(params)
+    if (request !== listRequest) return
+    if (!res.success) throw new Error(apiError(res, '加载审计日志失败'))
     logs.value = res.data?.items || []
-    pagination.value.itemCount = res.data?.total || 0
-  } catch (e) {
-    window.$notify(apiError(e), 'error')
+    pagination.value.total = res.data?.total || 0
+    pagination.value.page = page
+  } catch (error) {
+    if (request === listRequest) {
+      failedPage = page
+      loadError.value = apiError(error, '加载审计日志失败')
+    }
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
-
-const loadActions = async () => {
-  try {
-    const res = await auditApi.getActions()
-    // 后端返回 [{ value, label }] 数组
-    actionOptions.value = (res.data || []).map((item: any) => ({
-      value: item.value,
-      label: item.label
-    }))
-  } catch {
-    // 静默失败
-  }
+function changePageSize(size: number) {
+  pagination.value.size = size
+  void load(1)
 }
 
-/** 把「保留最近 N 天」换算成清理截止日（含当天，与后端 created_at < now - N 天 对齐） */
-const cutoffDate = (days: number) => {
-  const d = new Date()
-  d.setDate(d.getDate() - days)
-  return d.toISOString().split('T')[0]
-}
-
-/** 预估影响：复用列表接口只取 total，不额外加后端接口 */
-const loadCleanupPreview = async () => {
+async function loadCleanupPreview() {
+  const request = ++previewRequest
   cleanupPreview.value = null
+  previewError.value = false
   try {
-    const params: any = { page: 1, size: 1 }
-    if (cleanupScope.value > 0) params.end_date = cutoffDate(cleanupScope.value)
-    const res = await auditApi.getLogs(params)
-    cleanupPreview.value = res.data?.total || 0
+    const res = await auditApi.getLogs({ page: 1, size: 1, before_days: cleanupScope.value || undefined })
+    if (typeof res.data?.total !== 'number') throw new Error('缺少清理预估')
+    if (request === previewRequest) cleanupPreview.value = res.data.total
   } catch {
-    cleanupPreview.value = 0
+    if (request === previewRequest) previewError.value = true
   }
 }
-
-const openCleanup = () => {
-  showCleanup.value = true
-  loadCleanupPreview()
-}
-
-watch(cleanupScope, () => {
-  if (showCleanup.value) loadCleanupPreview()
+watch([showCleanup, cleanupScope], ([show]) => {
+  if (show) void loadCleanupPreview()
+  else previewRequest++
 })
-
-const confirmCleanup = async () => {
+async function confirmCleanup() {
+  if (cleaning.value || !cleanupPreview.value || previewError.value) return
   cleaning.value = true
   try {
-    const res: any = await auditApi.cleanup({ before_days: cleanupScope.value || null })
+    const res = await auditApi.cleanup({ before_days: cleanupScope.value || null })
+    if (!res.success) throw new Error(res.message || '清理失败')
     window.$notify(res.message || '清理完成', 'success')
     showCleanup.value = false
-    pagination.value.page = 1
-    await load()
-  } catch (e) {
-    window.$notify(apiError(e), 'error')
+    await load(1)
+  } catch (error) {
+    window.$notify(apiError(error, '清理失败'), 'error')
   } finally {
     cleaning.value = false
   }
 }
 
-const handlePageChange = (page: number) => {
-  pagination.value.page = page
-  load()
-}
-
-const handlePageSizeChange = (pageSize: number) => {
-  pagination.value.pageSize = pageSize
-  pagination.value.page = 1
-  load()
-}
-
-const exportAuditLogs = () => {
-  const params: any = { format: 'csv' }
-  if (filters.value.action) params.action = filters.value.action
-  if (filters.value.dateRange) {
-    params.start_date = new Date(filters.value.dateRange[0]).toISOString().split('T')[0]
-    params.end_date = new Date(filters.value.dateRange[1]).toISOString().split('T')[0]
+async function exportAuditLogs() {
+  if (exporting.value || loading.value || loadError.value) return
+  exporting.value = true
+  try {
+    const token = getToken()
+    const url = auditApi.export({ ...appliedFilters.value, format: 'csv' })
+    const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : undefined })
+    if (!res.ok) {
+      const detail = await res.json().catch(() => undefined)
+      throw new Error(apiError(detail, `导出失败（HTTP ${res.status}）`))
+    }
+    const downloadUrl = URL.createObjectURL(await res.blob())
+    const link = document.createElement('a')
+    link.href = downloadUrl
+    link.download = `audit_logs_${formatDate(Date.now())}.csv`
+    document.body.appendChild(link)
+    try { link.click() } finally {
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000)
+    }
+    window.$notify('导出成功', 'success')
+  } catch (error) {
+    window.$notify(apiError(error, '导出失败'), 'error')
+  } finally {
+    exporting.value = false
   }
-  const url = auditApi.export(params)
-  const token = getToken()
-
-  fetch(url, { headers: { 'Authorization': `Bearer ${token}` } })
-    .then(res => res.blob())
-    .then(blob => {
-      const downloadUrl = window.URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = downloadUrl
-      link.download = `audit_logs_${new Date().toISOString().slice(0, 10)}.csv`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      window.URL.revokeObjectURL(downloadUrl)
-      window.$notify('导出成功', 'success')
-    })
-    .catch(() => {
-      window.$notify('导出失败', 'error')
-    })
 }
 
-defineExpose({ load })
-
-onMounted(() => {
-  load()
-  loadActions()
+onMounted(async () => {
+  void load(1)
+  try { actionOptions.value = (await auditApi.getActions()).data || [] } catch { /* 保留日期和关键词筛选 */ }
 })
+onBeforeUnmount(() => { listRequest++; previewRequest++ })
+useViewRefresh(() => load())
+defineExpose({ load })
 </script>
 
 <style scoped>
-.pagination-wrap {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.cleanup-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-}
-
-.cleanup-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s2);
-}
-
-.cleanup-label {
-  color: var(--ink);
-  font-size: var(--fn-sm);
-  font-weight: var(--weight-medium);
-}
-
-.cleanup-impact {
-  color: var(--ink-strong);
-  font-size: var(--fn-sm);
-  line-height: var(--leading-loose);
-}
-
-.cleanup-impact strong {
-  color: var(--bad);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-}
-
-.cleanup-note {
-  color: var(--ink-faint);
-  font-size: var(--fn-xs);
-  line-height: var(--leading-loose);
+.audit-pane { min-width: 0; }
+.audit-panel { container: audit / inline-size; }
+.audit-filters { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(100px, 124px) minmax(130px, 218px) auto; }
+.audit-filters > * { min-width: 0; }
+.audit-date :deep(.dr__field) { display: flex; width: 100%; }
+.audit-actions { display: flex; gap: 5px; }
+.audit-footer { padding: 8px 12px; border-top: 1px solid var(--line-faint); }
+.audit-state { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 7px; min-height: 88px; padding: 12px; color: var(--ink-muted); font-size: var(--fn-sm); overflow-wrap: anywhere; }
+.cleanup-body { display: grid; gap: 10px; }
+.cleanup-field { display: grid; gap: 4px; font-size: var(--fn-sm); }
+.cleanup-impact { padding: 8px 10px; border-radius: 6px; background: var(--surface-inset); color: var(--ink-muted); font-size: var(--fn-sm); }
+.cleanup-impact strong { color: var(--bad); }
+@container audit (max-width: 560px) {
+  .audit-filters { grid-template-columns: minmax(0, 1fr) minmax(118px, 31%); gap: 6px; }
+  .audit-actions { justify-content: end; }
 }
 </style>

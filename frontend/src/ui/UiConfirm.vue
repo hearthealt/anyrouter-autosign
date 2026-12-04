@@ -9,7 +9,7 @@
   确认按钮默认用 error 色调，因为这 5 处全是删除操作。
 -->
 <template>
-  <UiPopover v-model:show="open" :placement="placement" trigger="click" :disabled="disabled">
+  <UiPopover ref="popover" v-model:show="open" :placement="placement" trigger="click" focus-on-open :disabled="disabled">
     <template #trigger><slot name="trigger" /></template>
 
     <div class="ui-confirm">
@@ -20,8 +20,8 @@
         <p class="ui-confirm__text"><slot>{{ content }}</slot></p>
       </div>
       <div class="ui-confirm__actions">
-        <UiButton size="tiny" quaternary @click="cancel">{{ negativeText }}</UiButton>
-        <UiButton size="tiny" :type="tone" :loading="loading" @click="confirm">{{ positiveText }}</UiButton>
+        <UiButton size="small" @click="cancel">{{ negativeText }}</UiButton>
+        <UiButton size="small" :type="tone" :loading="loading" @click="confirm">{{ positiveText }}</UiButton>
       </div>
     </div>
   </UiPopover>
@@ -56,15 +56,18 @@ const emit = defineEmits<{
 }>()
 
 const open = ref(false)
+const popover = ref<InstanceType<typeof UiPopover> | null>(null)
 
 function confirm() {
-  emit('positive-click')
   open.value = false
+  popover.value?.focusTrigger()
+  emit('positive-click')
 }
 
 function cancel() {
-  emit('negative-click')
   open.value = false
+  popover.value?.focusTrigger()
+  emit('negative-click')
 }
 </script>
 
@@ -72,7 +75,7 @@ function cancel() {
 .ui-confirm {
   display: grid;
   gap: var(--s3);
-  min-width: 200px;
+  min-width: min(200px, calc(100vw - 50px));
   max-width: 264px;
 }
 

@@ -3,8 +3,8 @@
 """
 import io
 import csv
-from datetime import datetime
-from typing import Optional
+from datetime import datetime, timedelta
+from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import or_
@@ -21,6 +21,33 @@ from app.api.deps import get_current_user
 router = APIRouter(prefix="/audit", tags=["审计日志"])
 
 
+def _filter_audit_logs(query, action, target_type, start_date, end_date, keyword):
+    if action:
+        query = query.filter(AuditLog.action == action)
+    if target_type:
+        query = query.filter(AuditLog.target_type == target_type)
+    if start_date:
+        try:
+            query = query.filter(AuditLog.created_at >= datetime.strptime(start_date, "%Y-%m-%d"))
+        except ValueError:
+            pass
+    if end_date:
+        try:
+            end = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
+            query = query.filter(AuditLog.created_at < end)
+        except (ValueError, OverflowError):
+            pass
+    if keyword:
+        pattern = f"%{keyword}%"
+        query = query.filter(or_(
+            AuditLog.username.ilike(pattern),
+            AuditLog.target_name.ilike(pattern),
+            AuditLog.detail.ilike(pattern),
+            AuditLog.ip_address.ilike(pattern),
+        ))
+    return query
+
+
 @router.get("/logs", response_model=ApiResponse)
 def get_audit_logs(
     page: int = Query(1, ge=1),
@@ -30,55 +57,24 @@ def get_audit_logs(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     keyword: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    before_days: Annotated[Optional[int], Query(ge=1, le=36500)] = None,
 ):
     """
     查询审计日志
 
     支持按操作类型、目标类型、时间范围、关键词筛选
     """
-    query = db.query(AuditLog)
-
-    # 操作类型筛选
-    if action:
-        query = query.filter(AuditLog.action == action)
-
-    # 目标类型筛选
-    if target_type:
-        query = query.filter(AuditLog.target_type == target_type)
-
-    # 时间范围筛选
-    if start_date:
-        try:
-            start = datetime.strptime(start_date, "%Y-%m-%d")
-            query = query.filter(AuditLog.created_at >= start)
-        except ValueError:
-            pass
-
-    if end_date:
-        try:
-            end = datetime.strptime(end_date, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
-            query = query.filter(AuditLog.created_at <= end)
-        except ValueError:
-            pass
-
-    # 关键词搜索（用户名、目标名称、详情）
-    if keyword:
-        keyword_filter = f"%{keyword}%"
-        query = query.filter(
-            or_(
-                AuditLog.username.ilike(keyword_filter),
-                AuditLog.target_name.ilike(keyword_filter),
-                AuditLog.detail.ilike(keyword_filter),
-                AuditLog.ip_address.ilike(keyword_filter)
-            )
-        )
+    query = _filter_audit_logs(db.query(AuditLog), action, target_type, start_date, end_date, keyword)
+    if before_days is not None and before_days > 0:
+        cutoff = datetime.now() - timedelta(days=before_days)
+        query = query.filter(AuditLog.created_at < cutoff)
 
     # 统计总数
     total = query.count()
 
     # 分页查询
-    logs = query.order_by(AuditLog.created_at.desc()).offset((page - 1) * size).limit(size).all()
+    logs = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).offset((page - 1) * size).limit(size).all()
 
     # 格式化结果
     result = []
@@ -161,40 +157,16 @@ def export_audit_logs(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     format: str = Query("csv", enum=["csv", "json"]),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    keyword: Optional[str] = None,
 ):
     """
     导出审计日志
 
     支持 CSV 和 JSON 格式
     """
-    query = db.query(AuditLog)
-
-    # 操作类型筛选
-    if action:
-        query = query.filter(AuditLog.action == action)
-
-    # 目标类型筛选
-    if target_type:
-        query = query.filter(AuditLog.target_type == target_type)
-
-    # 时间范围筛选
-    if start_date:
-        try:
-            start = datetime.strptime(start_date, "%Y-%m-%d")
-            query = query.filter(AuditLog.created_at >= start)
-        except ValueError:
-            pass
-
-    if end_date:
-        try:
-            end = datetime.strptime(end_date, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
-            query = query.filter(AuditLog.created_at <= end)
-        except ValueError:
-            pass
-
-    # 限制导出数量
-    logs = query.order_by(AuditLog.created_at.desc()).limit(10000).all()
+    query = _filter_audit_logs(db.query(AuditLog), action, target_type, start_date, end_date, keyword)
+    logs = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(10000).all()
 
     if format == "json":
         import json

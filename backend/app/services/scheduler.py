@@ -19,6 +19,7 @@ from app.services import (
 )
 from app.services.signing import execute_sign_batch
 from app.services.events import publish_event
+from app.services.newapi_credentials import AUTH_CODE_UPSTREAM_CHALLENGE
 from app.services.notify import NotifyFactory
 from app.utils import add_reward_total, format_quota, format_reward_totals, get_account_platform_config
 
@@ -299,7 +300,8 @@ def auto_sign_job():
 
             logger.info("账号 %s 签到: %s", username, log_message)
 
-            if retry_enabled and not sign_success and not already_signed:
+            if (retry_enabled and not sign_success and not already_signed
+                and result.get("code") != AUTH_CODE_UPSTREAM_CHALLENGE):
                 retry_accounts.append({
                     "account_id": account_id,
                     "retry_count": 0,
@@ -431,7 +433,7 @@ def retry_sign_job(accounts: list, max_retries: int, retry_interval: int):
                     "username": username,
                     "message": log_message,
                 })
-                if retry_count < max_retries:
+                if retry_count < max_retries and result.get("code") != AUTH_CODE_UPSTREAM_CHALLENGE:
                     retry_accounts.append({
                         "account_id": account_id,
                         "retry_count": retry_count,

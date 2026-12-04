@@ -1,7 +1,6 @@
 <template>
   <UiModal
     :show="show"
-    kicker="Keyboard"
     title="快捷键"
     size="sm"
     @update:show="(v: boolean) => emit('update:show', v)"
@@ -32,12 +31,12 @@ defineProps<{ show: boolean }>()
 const emit = defineEmits<{ (e: 'update:show', v: boolean): void }>()
 
 // 从模板里提出来成数据：新增快捷键时只动这一处
+const modifier = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
 const groups = [
   {
     title: '全局',
     items: [
-      { desc: '打开命令面板', keys: ['⌘', 'K'] },
-      { desc: '刷新当前视图', keys: ['R'] },
+      { desc: '打开命令面板', keys: [modifier, 'K'] },
       { desc: '显示快捷键帮助', keys: ['?'] },
     ],
   },

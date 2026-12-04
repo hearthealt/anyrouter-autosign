@@ -38,6 +38,8 @@ AUTH_CODE_SESSION_REVOKED = "AUTH_SESSION_REVOKED"
 AUTH_CODE_SESSION_MISMATCH = "AUTH_SESSION_MISMATCH"
 AUTH_CODE_REFRESH_RACE = "AUTH_REFRESH_RACE"
 AUTH_CODE_ORIGIN_FORBIDDEN = "AUTH_ORIGIN_FORBIDDEN"
+# Local classification: an access-policy response is not a credential rejection.
+AUTH_CODE_UPSTREAM_CHALLENGE = "UPSTREAM_CHALLENGE"
 
 # 这些错误说明会话已经不可恢复，只能回落到账号密码重新登录
 UNRECOVERABLE_AUTH_CODES = frozenset(
@@ -225,17 +227,24 @@ class RefreshCredential(_BaseCredential):
         access_expires_at: int = 0,
         user_id: Optional[str] = None,
         on_rotate: Optional[RotateCallback] = None,
+        account_id: Optional[int] = None,
     ) -> None:
         super().__init__(user_id)
         self.refresh_token = (refresh_token or "").strip()
         self._refresher = refresher
         self._on_rotate = on_rotate
+        self._account_id = account_id
         self._access_token = (access_token or "").strip()
         self._access_expires_at = int(access_expires_at or 0)
         if self._access_token and self._access_expires_at <= 0:
             # 只给了 access_token 没给过期时间时，从 JWT 自己的 exp 里补
             self._access_expires_at = decode_access_token_expiry(self._access_token)
         self.last_error: Optional[NewApiAuthError] = None
+
+    @property
+    def upstream_block(self) -> Optional[NewApiAuthError]:
+        error = self.last_error
+        return error if error and error.code == AUTH_CODE_UPSTREAM_CHALLENGE else None
 
     # ------------------------------------------------------------------ 令牌状态
 
@@ -251,23 +260,33 @@ class RefreshCredential(_BaseCredential):
     def is_usable(self) -> bool:
         return bool(self.refresh_token or self._access_token)
 
-    def _access_token_usable(self) -> bool:
+    def _access_token_usable(self, *, minimum_remaining: int = 0) -> bool:
         if not self._access_token:
             return False
         if self._access_expires_at <= 0:
             # 过期时间未知时当作可用，让服务端来判定
             return True
-        return time.time() < self._access_expires_at - ACCESS_TOKEN_SKEW_SECONDS
+        return time.time() < self._access_expires_at - minimum_remaining
+
+    @property
+    def has_valid_access_token(self) -> bool:
+        """不计提前续期窗口，判断当前令牌是否仍可发给平台验证。"""
+        return self._access_token_usable()
 
     # -------------------------------------------------------------------- 刷新
 
     def ensure_fresh(self) -> bool:
         """需要时刷新 access token。返回 False 表示当前拿不到可用令牌。"""
-        if self._access_token_usable():
+        if self._access_token_usable(minimum_remaining=ACCESS_TOKEN_SKEW_SECONDS):
             return True
-        return self._refresh()
+        # 提前刷新被拦截，不代表平台已经拒绝仍在有效期内的旧令牌。
+        if self._refresh() or self.upstream_block is not None:
+            return self.has_valid_access_token
+        return False
 
     def _refresh(self) -> bool:
+        if self.upstream_block:
+            return False
         if not self.refresh_token:
             self.last_error = NewApiAuthError("缺少 refresh token", code=AUTH_CODE_UNAUTHORIZED)
             self.mark_needs_relogin()
@@ -279,7 +298,11 @@ class RefreshCredential(_BaseCredential):
             self.last_error = exc
             if exc.needs_relogin:
                 self.mark_needs_relogin()
-            logger.warning("刷新面板 access token 失败: code=%s, %s", exc.code or "N/A", exc)
+            logger.warning(
+                "刷新面板 access token 失败: HTTP=%s, code=%s, %s",
+                exc.status or "N/A", exc.code or "N/A", exc,
+                extra={"account_id": self._account_id} if self._account_id is not None else {},
+            )
             return False
 
         access_token = str(result.get(ROTATE_KEY_ACCESS_TOKEN) or "").strip()
@@ -319,15 +342,15 @@ class RefreshCredential(_BaseCredential):
     # -------------------------------------------------------------- 凭证协议实现
 
     def auth_headers(self) -> Dict[str, str]:
-        # 尽力刷新；拿不到令牌也照常发请求，让服务端返回标准 401，
-        # 交由既有的错误处理链路生成用户可读的消息
-        self.ensure_fresh()
+        available = self.ensure_fresh()
         headers = self._user_headers()
-        if self._access_token:
+        if available:
             headers["authorization"] = f"Bearer {self._access_token}"
         return headers
 
     def handle_unauthorized(self, code: str = "") -> bool:
+        if self.upstream_block:
+            return False
         normalized = (code or "").strip()
         if normalized in UNRECOVERABLE_AUTH_CODES and normalized != AUTH_CODE_UNAUTHORIZED:
             # 会话被吊销/不匹配，刷新也救不回来
@@ -347,6 +370,7 @@ def build_credential(
     *,
     refresher: Optional[Refresher] = None,
     on_rotate: Optional[RotateCallback] = None,
+    account_id: Optional[int] = None,
 ) -> DashboardCredential:
     """按账号上存的认证方式构造凭证。
 
@@ -365,6 +389,7 @@ def build_credential(
             access_expires_at=int(data.get(ROTATE_KEY_ACCESS_EXPIRES_AT) or 0),
             user_id=user_id,
             on_rotate=on_rotate,
+            account_id=account_id,
         )
 
     if scheme == SCHEME_PAT:

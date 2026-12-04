@@ -16,11 +16,14 @@
     <div
       ref="anchor"
       class="ui-select__field"
-      role="combobox"
-      :tabindex="disabled ? -1 : 0"
-      :aria-expanded="open"
+      :role="showsSearchInput ? undefined : 'combobox'"
+      :tabindex="disabled || showsSearchInput ? -1 : 0"
+      :aria-expanded="showsSearchInput ? undefined : open"
       :aria-disabled="disabled"
-      aria-haspopup="listbox"
+      :aria-haspopup="showsSearchInput ? undefined : 'listbox'"
+      :aria-label="showsSearchInput ? undefined : ariaLabel || placeholder"
+      :aria-controls="open && !showsSearchInput ? listId : undefined"
+      :aria-activedescendant="open && !showsSearchInput ? activeOptionId : undefined"
       @click="toggle"
       @keydown="onFieldKeydown"
     >
@@ -42,9 +45,15 @@
 
         <template v-else>
           <input
-            v-if="filterable && open"
+            v-if="showsSearchInput"
             ref="filterInput"
             v-model="query"
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            :aria-controls="listId"
+            :aria-activedescendant="activeOptionId"
+            :aria-label="ariaLabel || placeholder"
             class="ui-select__filter"
             :placeholder="selectedOptions[0]?.label ?? placeholder"
             @click.stop
@@ -71,20 +80,25 @@
       <Transition name="ui-layer">
         <div
           v-if="open"
+          :id="listId"
           ref="layer"
           class="ui-select__layer"
           role="listbox"
+          :aria-label="ariaLabel || placeholder"
           :aria-multiselectable="multiple"
           :style="{
             top: `${position.top}px`,
             left: `${position.left}px`,
-            minWidth: position.minWidth ? `${position.minWidth}px` : undefined,
+            minWidth: position.minWidth ? `max(min(136px, calc(100vw - 24px)), ${position.minWidth}px)` : undefined,
+            maxHeight: position.maxHeight ? `${position.maxHeight}px` : undefined,
+            visibility: positioned ? undefined : 'hidden',
           }"
         >
           <div v-if="!filtered.length" class="ui-select__empty">无匹配项</div>
           <button
             v-for="(opt, index) in filtered"
             :key="String(opt.value)"
+            :id="`${listId}-${index}`"
             :class="['ui-select__option', {
               'is-selected': isSelected(opt.value),
               'is-active': index === activeIndex,
@@ -92,12 +106,14 @@
             }]"
             type="button"
             role="option"
+            tabindex="-1"
             :aria-selected="isSelected(opt.value)"
             :disabled="opt.disabled"
+            @mousedown.prevent
             @click="pick(opt)"
             @mousemove="activeIndex = index"
           >
-            <span class="ui-select__option-label">{{ opt.label }}</span>
+            <span class="ui-select__option-label" :title="opt.label">{{ opt.label }}</span>
             <Check v-if="isSelected(opt.value)" :size="13" class="ui-select__check" />
           </button>
         </div>
@@ -107,7 +123,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useAttrs, watch } from 'vue'
+import { computed, nextTick, ref, useAttrs, useId, watch } from 'vue'
 import { Check, ChevronDown, X } from 'lucide-vue-next'
 import UiSpinner from './UiSpinner.vue'
 import { useAnchoredLayer } from './useAnchoredLayer'
@@ -126,6 +142,7 @@ const props = withDefaults(defineProps<{
   value?: OptionValue | OptionValue[]
   options?: SelectOptionItem[]
   size?: 'tiny' | 'small' | 'medium' | 'large'
+  ariaLabel?: string
   placeholder?: string
   disabled?: boolean
   clearable?: boolean
@@ -150,17 +167,22 @@ const anchor = ref<HTMLElement | null>(null)
 const layer = ref<HTMLElement | null>(null)
 const filterInput = ref<HTMLInputElement | null>(null)
 const open = ref(false)
+const showsSearchInput = computed(() => props.filterable && !props.multiple && open.value)
 const query = ref('')
 const activeIndex = ref(-1)
+const listId = useId()
+const activeOptionId = computed(() => activeIndex.value >= 0 ? `${listId}-${activeIndex.value}` : undefined)
 
-const { position, track, untrack, update } = useAnchoredLayer(anchor, layer, {
+const { position, positioned, track, untrack, update } = useAnchoredLayer(anchor, layer, {
   placement: 'bottom-start',
   offset: 5,
   matchWidth: true,
+  limitHeight: true,
+  maxHeight: 272,
 })
 
-useEscapeKey(open, close)
-useOutsidePointer(open, [anchor, layer], close)
+useEscapeKey(open, () => close(true))
+useOutsidePointer(open, [anchor, layer], () => close())
 
 const selectedValues = computed<OptionValue[]>(() => {
   if (props.value === undefined || props.value === null) return []
@@ -187,22 +209,33 @@ function isSelected(value: OptionValue) {
 
 async function openLayer() {
   if (props.disabled) return
+  positioned.value = false
   open.value = true
   query.value = ''
-  // 打开时把高亮落在当前选中项上，键盘操作才有起点
-  activeIndex.value = props.options.findIndex(o => isSelected(o.value))
+  activeIndex.value = props.options.findIndex(o => !o.disabled && isSelected(o.value))
   await nextTick()
+  if (!open.value) return
   track()
-  update()
-  if (props.filterable) filterInput.value?.focus()
+  if (props.filterable) filterInput.value?.focus({ preventScroll: true })
+  if (activeIndex.value >= 0) revealActiveOption()
 }
 
-function close() {
-  if (!open.value) return
+function close(restoreFocus = false) {
   open.value = false
   query.value = ''
   activeIndex.value = -1
   untrack()
+  if (restoreFocus) anchor.value?.focus({ preventScroll: true })
+}
+
+function revealActiveOption() {
+  const option = activeOptionId.value ? document.getElementById(activeOptionId.value) : null
+  const menu = layer.value
+  if (!menu || !option) return
+  const top = option.offsetTop
+  const bottom = top + option.offsetHeight
+  if (top < menu.scrollTop) menu.scrollTop = top
+  else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight
 }
 
 function toggle() {
@@ -216,11 +249,12 @@ function pick(opt: SelectOptionItem) {
       ? selectedValues.value.filter(v => v !== opt.value)
       : [...selectedValues.value, opt.value]
     emit('update:value', next)
-    // 多选保持展开，方便连续勾选
+    // 多选保持展开，焦点留在筛选框以便继续按键。
     query.value = ''
+    anchor.value?.focus({ preventScroll: true })
   } else {
     emit('update:value', opt.value)
-    close()
+    close(true)
   }
 }
 
@@ -230,11 +264,11 @@ function deselect(value: OptionValue) {
 
 function clear() {
   emit('update:value', props.multiple ? [] : null)
-  close()
+  close(true)
 }
 
 function onFieldKeydown(event: KeyboardEvent) {
-  if (props.disabled) return
+  if (props.disabled || event.isComposing || event.target !== anchor.value && event.target !== filterInput.value) return
 
   if (!open.value) {
     if (['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
@@ -250,12 +284,13 @@ function onFieldKeydown(event: KeyboardEvent) {
     const count = filtered.value.length
     if (!count) return
     // 跳过 disabled 项，最多绕一圈
-    let next = activeIndex.value
+    let next = activeIndex.value < 0 && step < 0 ? 0 : activeIndex.value
     for (let i = 0; i < count; i++) {
       next = (next + step + count) % count
       if (!filtered.value[next]?.disabled) break
     }
-    activeIndex.value = next
+    activeIndex.value = filtered.value[next]?.disabled ? -1 : next
+    revealActiveOption()
     return
   }
 
@@ -266,11 +301,17 @@ function onFieldKeydown(event: KeyboardEvent) {
     return
   }
 
-  if (event.key === 'Tab') close()
+  if (event.key === 'Tab') close(true)
 }
 
 // 选项变了（比如异步加载完）要重新量一次，高度变化会影响翻面
-watch(() => props.options, () => { if (open.value) update() })
+watch(filtered, (options, previous) => {
+  if (!open.value) return
+  const active = previous[activeIndex.value]
+  const next = active ? options.findIndex(option => option.value === active.value && !option.disabled) : -1
+  activeIndex.value = next >= 0 ? next : options.findIndex(option => !option.disabled)
+  update()
+}, { flush: 'post' })
 </script>
 
 <style scoped>
@@ -386,14 +427,15 @@ watch(() => props.options, () => { if (open.value) update() })
 .ui-select__layer {
   position: fixed;
   z-index: var(--z-layer);
-  max-height: 288px;
+  max-width: min(380px, calc(100vw - 24px));
+  max-height: min(272px, calc(100dvh - 20px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--line);
-  border-radius: var(--r-md);
+  border-radius: 9px;
   background: var(--surface-overlay);
-  box-shadow: var(--lift-4);
+  box-shadow: var(--lift-3);
 }
 
 .ui-select__option {
@@ -402,9 +444,10 @@ watch(() => props.options, () => { if (open.value) update() })
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  min-height: 31px;
+  padding: 5px 8px;
   border: 0;
-  border-radius: var(--r-xs);
+  border-radius: 5px;
   background: transparent;
   color: var(--ink-strong);
   font-size: var(--fn-sm);
@@ -414,6 +457,7 @@ watch(() => props.options, () => { if (open.value) update() })
 .ui-select__option.is-active { background: var(--surface-hover); }
 
 .ui-select__option.is-selected {
+  background: var(--signal-wash);
   color: var(--signal-deep);
   font-weight: var(--weight-medium);
 }
@@ -448,6 +492,7 @@ watch(() => props.options, () => { if (open.value) update() })
 .ui-layer-enter-from,
 .ui-layer-leave-to {
   opacity: 0;
-  transform: translateY(-4px) scale(0.98);
+  transform: translateY(2px);
 }
+@media (prefers-reduced-motion: reduce) { .ui-layer-enter-active, .ui-layer-leave-active { transition: none; } }
 </style>
