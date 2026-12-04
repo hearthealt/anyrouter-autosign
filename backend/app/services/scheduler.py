@@ -3,6 +3,7 @@
 """
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -27,6 +28,19 @@ logger = logging.getLogger(__name__)
 
 # 全局调度器实例
 scheduler = BackgroundScheduler()
+
+
+def parse_auto_sign_time(value: object) -> tuple[int, int]:
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9]", value):
+        raise ValueError("自动签到时间必须为有效的 HH:MM（00:00–23:59）")
+    hour, minute = value.split(":")
+    return int(hour), int(minute)
+
+
+def validate_health_check_interval(value: object) -> int:
+    if type(value) is not int or not 1 <= value <= 24:
+        raise ValueError("健康检查间隔必须为 1–24 小时")
+    return value
 
 
 def get_setting_value(db, key: str, default=None):
@@ -518,11 +532,8 @@ def update_sign_schedule():
         enabled = get_setting_value(db, "auto_sign_enabled", False)
         sign_time = get_setting_value(db, "auto_sign_time", "08:00")
 
-        if scheduler.get_job("auto_sign"):
-            scheduler.remove_job("auto_sign")
-
-        if enabled and sign_time:
-            hour, minute = map(int, sign_time.split(":"))
+        if enabled:
+            hour, minute = parse_auto_sign_time(sign_time)
 
             scheduler.add_job(
                 auto_sign_job,
@@ -532,6 +543,8 @@ def update_sign_schedule():
             )
             logger.info(f"自动签到任务已设置: 每天 {sign_time}")
         else:
+            if scheduler.get_job("auto_sign"):
+                scheduler.remove_job("auto_sign")
             logger.info("自动签到任务已禁用")
 
     except Exception as e:
@@ -709,11 +722,13 @@ def update_health_check_schedule():
     try:
         enabled = get_setting_value(db, "health_check_enabled", True)
         interval_hours = get_setting_value(db, "health_check_interval", 6)
-
-        if scheduler.get_job("health_check"):
-            scheduler.remove_job("health_check")
+        job = scheduler.get_job("health_check")
 
         if enabled:
+            interval_hours = validate_health_check_interval(interval_hours)
+            # 前端保存整张表单时，未更改的检查间隔不应重新开始计时。
+            if job and isinstance(job.trigger, IntervalTrigger) and job.trigger.interval == timedelta(hours=interval_hours):
+                return
             scheduler.add_job(
                 health_check_job,
                 IntervalTrigger(hours=interval_hours),
@@ -722,6 +737,8 @@ def update_health_check_schedule():
             )
             logger.info(f"健康检查任务已设置: 每 {interval_hours} 小时")
         else:
+            if job:
+                scheduler.remove_job("health_check")
             logger.info("健康检查任务已禁用")
 
     except Exception as e:
@@ -766,9 +783,6 @@ def update_log_cleanup_schedule():
         audit_days = get_setting_value(db, "audit_log_retention_days", 0)
         system_days = get_setting_value(db, "system_log_retention_days", 0)
 
-        if scheduler.get_job("log_cleanup"):
-            scheduler.remove_job("log_cleanup")
-
         if (audit_days and audit_days > 0) or (system_days and system_days > 0):
             # 凌晨低峰执行；避开整点，且重启不会立刻触发一次清理
             scheduler.add_job(
@@ -781,6 +795,8 @@ def update_log_cleanup_schedule():
                 f"日志清理任务已设置: 每天 03:17（审计 {audit_days or '关闭'} 天 / 系统 {system_days or '关闭'} 天）"
             )
         else:
+            if scheduler.get_job("log_cleanup"):
+                scheduler.remove_job("log_cleanup")
             logger.info("日志清理任务已禁用")
 
     except Exception as e:

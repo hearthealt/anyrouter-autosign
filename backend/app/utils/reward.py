@@ -22,13 +22,14 @@ def add_reward_total(
     reward_unit: str | None,
     *,
     adapter_type: str | None = None,
+    include_zero: bool = False,
 ) -> None:
     """按单位累加奖励；New API quota 会转换成美元数值。"""
     try:
         amount = float(reward_quota or 0)
     except (TypeError, ValueError):
         return
-    if amount == 0:
+    if amount == 0 and not include_zero:
         return
     unit = normalize_reward_unit(reward_unit, adapter_type=adapter_type)
     if unit == QUOTA_REWARD_UNIT:

@@ -1,32 +1,32 @@
 """
 签到统计 API
 """
-from datetime import datetime, timedelta
-from typing import Optional
-from fastapi import APIRouter, Depends, Query
+from datetime import date, datetime, timedelta
+from typing import Literal, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, case, desc, func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Account, Platform, SignLog
 from app.schemas import ApiResponse
-from app.utils import add_reward_total, format_quota, serialize_reward_totals
+from app.services.sign_statistics import SIGN_DAY, SIGN_MONTH, SignAggregate, aggregate_sign_logs
+from app.utils import format_quota, serialize_reward_totals
 
 router = APIRouter(prefix="/statistics", tags=["统计"])
+MAX_DAILY_DAYS = 90
 
 
-def _collect_reward_totals(rows) -> dict[str, int | float]:
-    totals: dict[str, float] = {}
-    for log, adapter_type in rows:
-        if not log.success:
-            continue
-        add_reward_total(
-            totals,
-            log.reward_quota,
-            log.reward_unit,
-            adapter_type=adapter_type,
-        )
-    return serialize_reward_totals(totals)
+def _date_bounds(start_date: str | None, end_date: str | None) -> tuple[datetime | None, datetime | None]:
+    """将包含结束日的日期范围转换为左闭右开的时间范围。"""
+    try:
+        start = datetime.strptime(start_date, "%Y-%m-%d") if start_date is not None else None
+        end = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1) if end_date is not None else None
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail="日期无效，应为 YYYY-MM-DD") from exc
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
+    return start, end
 
 
 @router.get("/overview", response_model=ApiResponse)
@@ -34,43 +34,35 @@ def get_overview(db: Session = Depends(get_db)):
     """获取统计概览"""
     now = datetime.now()
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow = today + timedelta(days=1)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    month_end = (month_start + timedelta(days=32)).replace(day=1)
 
     # 总账号数
-    total_accounts = db.query(Account).count()
-    active_accounts = db.query(Account).filter(Account.is_active == True).count()
+    total_accounts, active_accounts = db.query(
+        func.count(Account.id), func.count(case((Account.is_active.is_(True), 1)))
+    ).one()
 
+    counts_query = db.query(func.count(SignLog.id), func.count(case((SignLog.completed, 1))))
     # 今日签到
-    today_logs = db.query(SignLog).filter(SignLog.sign_time >= today).all()
-    today_success = sum(1 for log in today_logs if log.success)
-    today_fail = len(today_logs) - today_success
+    today_total, today_success = counts_query.filter(SignLog.sign_time >= today, SignLog.sign_time < tomorrow).one()
+    today_fail = today_total - today_success
 
     # 本月签到
-    month_logs = db.query(SignLog).filter(SignLog.sign_time >= month_start).all()
-    month_success = sum(1 for log in month_logs if log.success)
-    month_total = len(month_logs)
+    month_total, month_success = counts_query.filter(SignLog.sign_time >= month_start, SignLog.sign_time < month_end).one()
 
-    # 原有美元统计只计算 New API quota，通用 HTTP 奖励按自身单位单独聚合。
-    quota_reward_query = db.query(func.sum(SignLog.reward_quota)).join(
-        Account, Account.id == SignLog.account_id
-    ).join(Platform, Platform.id == Account.platform_id).filter(
-        SignLog.success == True,
-        Platform.adapter_type == "new_api",
+    # 一次按“是否在本月”分组，返回本月和累计奖励，不加载明细。
+    rewards = aggregate_sign_logs(
+        db,
+        case((and_(SignLog.sign_time >= month_start, SignLog.sign_time < month_end), True), else_=False),
+        SignLog.effective_status == "success",
     )
-    total_reward = quota_reward_query.scalar() or 0
-    month_reward = quota_reward_query.filter(SignLog.sign_time >= month_start).scalar() or 0
-
-    reward_rows = db.query(SignLog, Platform.adapter_type).join(
-        Account, Account.id == SignLog.account_id
-    ).outerjoin(Platform, Platform.id == Account.platform_id).filter(SignLog.success == True).all()
-    total_reward_totals = _collect_reward_totals(reward_rows)
-    month_reward_totals = _collect_reward_totals([
-        row for row in reward_rows if row[0].sign_time >= month_start
-    ])
+    month_rewards = rewards.get(True, SignAggregate())
+    all_rewards = rewards.get(False, SignAggregate())
+    all_rewards.merge(month_rewards)
 
     # 签到成功率
-    all_logs = db.query(SignLog).count()
-    all_success = db.query(SignLog).filter(SignLog.success == True).count()
+    all_logs, all_success = counts_query.one()
     success_rate = round(all_success / all_logs * 100, 1) if all_logs > 0 else 0
 
     return ApiResponse(
@@ -83,12 +75,12 @@ def get_overview(db: Session = Depends(get_db)):
             "month_success": month_success,
             "month_total": month_total,
             "month_success_rate": round(month_success / month_total * 100, 1) if month_total > 0 else 0,
-            "total_reward": total_reward,
-            "total_reward_display": format_quota(total_reward),
-            "month_reward": month_reward,
-            "month_reward_display": format_quota(month_reward),
-            "total_reward_totals": total_reward_totals,
-            "month_reward_totals": month_reward_totals,
+            "total_reward": all_rewards.reward,
+            "total_reward_display": format_quota(all_rewards.reward),
+            "month_reward": month_rewards.reward,
+            "month_reward_display": format_quota(month_rewards.reward),
+            "total_reward_totals": serialize_reward_totals(all_rewards.reward_totals),
+            "month_reward_totals": serialize_reward_totals(month_rewards.reward_totals),
             "success_rate": success_rate,
         }
     )
@@ -96,68 +88,39 @@ def get_overview(db: Session = Depends(get_db)):
 
 @router.get("/daily", response_model=ApiResponse)
 def get_daily_stats(
-    days: int = Query(30, ge=7, le=90),
+    days: int = Query(30, ge=7, le=MAX_DAILY_DAYS),
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
     """获取每日签到统计（支持按日期范围或最近N天）"""
-    # 如果提供了日期范围，优先使用
-    if start_date and end_date:
-        try:
-            start = datetime.strptime(start_date, "%Y-%m-%d").replace(hour=0, minute=0, second=0)
-            end = datetime.strptime(end_date, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
-        except ValueError:
-            return ApiResponse(success=False, message="日期格式错误，应为 YYYY-MM-DD")
+    start, end = _date_bounds(start_date, end_date)
+    if start is None and end is None:
+        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        end = today + timedelta(days=1)
+        start = end - timedelta(days=days)
     else:
-        end = datetime.now().replace(hour=23, minute=59, second=59)
-        start = (end - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0)
+        if start is None or end is None:
+            raise HTTPException(status_code=400, detail="请同时填写开始日期和结束日期")
+        if (end - start).days > MAX_DAILY_DAYS:
+            raise HTTPException(status_code=400, detail=f"每日统计范围不能超过 {MAX_DAILY_DAYS} 天")
 
-    # 查询每日签到数据
-    logs = db.query(SignLog, Platform.adapter_type).join(
-        Account, Account.id == SignLog.account_id
-    ).outerjoin(Platform, Platform.id == Account.platform_id).filter(
-        SignLog.sign_time >= start,
-        SignLog.sign_time <= end
-    ).all()
-
-    # 按日期分组统计
-    daily_data = {}
-    current = start
-    while current <= end:
-        date = current.strftime("%Y-%m-%d")
-        daily_data[date] = {"success": 0, "fail": 0, "reward": 0, "reward_totals": {}}
-        current += timedelta(days=1)
-
-    for log, adapter_type in logs:
-        date = log.sign_time.strftime("%Y-%m-%d")
-        if date in daily_data:
-            if log.success:
-                daily_data[date]["success"] += 1
-                if adapter_type == "new_api":
-                    daily_data[date]["reward"] += log.reward_quota
-                add_reward_total(
-                    daily_data[date]["reward_totals"],
-                    log.reward_quota,
-                    log.reward_unit,
-                    adapter_type=adapter_type,
-                )
-            else:
-                daily_data[date]["fail"] += 1
-
-    # 转换为数组格式
+    daily_data = aggregate_sign_logs(db, SIGN_DAY, SignLog.sign_time >= start, SignLog.sign_time < end)
     result = []
-    for date in sorted(daily_data.keys()):
-        data = daily_data[date]
+    current = start
+    while current < end:
+        key = current.date().isoformat()
+        data = daily_data.get(key, SignAggregate())
         result.append({
-            "date": date,
-            "success": data["success"],
-            "fail": data["fail"],
-            "total": data["success"] + data["fail"],
-            "reward": data["reward"],
-            "reward_display": format_quota(data["reward"]),
-            "reward_totals": serialize_reward_totals(data["reward_totals"])
+            "date": key,
+            "success": data.success,
+            "fail": data.total - data.success,
+            "total": data.total,
+            "reward": data.reward,
+            "reward_display": format_quota(data.reward),
+            "reward_totals": serialize_reward_totals(data.reward_totals),
         })
+        current += timedelta(days=1)
 
     return ApiResponse(success=True, data=result)
 
@@ -169,48 +132,26 @@ def get_monthly_stats(
 ):
     """获取月度签到统计"""
     now = datetime.now()
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = (month_start + timedelta(days=32)).replace(day=1)
+    periods = [month_start]
+    for _ in range(months - 1):
+        periods.append((periods[-1] - timedelta(days=1)).replace(day=1))
 
+    monthly_data = aggregate_sign_logs(db, SIGN_MONTH, SignLog.sign_time >= periods[-1], SignLog.sign_time < end)
     result = []
-    for i in range(months - 1, -1, -1):
-        # 计算目标月份
-        year = now.year
-        month = now.month - i
-        while month <= 0:
-            month += 12
-            year -= 1
-
-        month_start = datetime(year, month, 1)
-        if month == 12:
-            month_end = datetime(year + 1, 1, 1)
-        else:
-            month_end = datetime(year, month + 1, 1)
-
-        # 查询该月数据
-        month_logs = db.query(SignLog, Platform.adapter_type).join(
-            Account, Account.id == SignLog.account_id
-        ).outerjoin(Platform, Platform.id == Account.platform_id).filter(
-            SignLog.sign_time >= month_start,
-            SignLog.sign_time < month_end
-        ).all()
-
-        success_count = sum(1 for log, _ in month_logs if log.success)
-        fail_count = len(month_logs) - success_count
-        reward = sum(
-            log.reward_quota
-            for log, adapter_type in month_logs
-            if log.success and adapter_type == "new_api"
-        )
-        reward_totals = _collect_reward_totals(month_logs)
-
+    for period in reversed(periods):
+        key = period.date().isoformat()[:7]
+        data = monthly_data.get(key, SignAggregate())
         result.append({
-            "month": f"{year}-{month:02d}",
-            "success": success_count,
-            "fail": fail_count,
-            "total": len(month_logs),
-            "success_rate": round(success_count / len(month_logs) * 100, 1) if month_logs else 0,
-            "reward": reward,
-            "reward_display": format_quota(reward),
-            "reward_totals": reward_totals
+            "month": key,
+            "success": data.success,
+            "fail": data.total - data.success,
+            "total": data.total,
+            "success_rate": round(data.success / data.total * 100, 1) if data.total else 0,
+            "reward": data.reward,
+            "reward_display": format_quota(data.reward),
+            "reward_totals": serialize_reward_totals(data.reward_totals),
         })
 
     return ApiResponse(success=True, data=result)
@@ -227,9 +168,9 @@ def get_account_stats(
     total = db.query(func.count(Account.id)).scalar() or 0
     offset = (page - 1) * size
 
-    success_count_expr = func.coalesce(func.sum(case((SignLog.success == True, 1), else_=0)), 0)
+    success_count_expr = func.coalesce(func.sum(case((SignLog.completed, 1), else_=0)), 0)
     total_signs_expr = func.count(SignLog.id)
-    total_reward_expr = func.coalesce(func.sum(case((and_(SignLog.success == True, Platform.adapter_type == "new_api"), SignLog.reward_quota), else_=0)), 0)
+    total_reward_expr = func.coalesce(func.sum(case((and_(SignLog.effective_status == "success", Platform.adapter_type == "new_api"), SignLog.reward_quota), else_=0)), 0)
     fail_count_expr = total_signs_expr - success_count_expr
     success_rate_expr = case(
         (total_signs_expr > 0, success_count_expr * 100.0 / total_signs_expr),
@@ -273,21 +214,26 @@ def get_account_stats(
 
     row_account_ids = [row.account_id for row in rows]
     streaks = calculate_streaks(db, row_account_ids)
-    reward_totals_by_account: dict[int, dict[str, float]] = {account_id: {} for account_id in row_account_ids}
-    if row_account_ids:
-        reward_rows = db.query(SignLog, Platform.adapter_type).join(
-            Account, Account.id == SignLog.account_id
-        ).outerjoin(Platform, Platform.id == Account.platform_id).filter(
-            SignLog.account_id.in_(row_account_ids),
-            SignLog.success == True,
-        ).all()
-        for log, adapter_type in reward_rows:
-            add_reward_total(
-                reward_totals_by_account.setdefault(log.account_id, {}),
-                log.reward_quota,
-                log.reward_unit,
-                adapter_type=adapter_type,
-            )
+    if sort_by == "streak_days":
+        rows.sort(
+            key=lambda row: (
+                streaks[row.account_id],
+                row.success_count,
+                round(float(row.success_rate or 0), 1),
+                row.total_reward,
+                -row.account_id,
+            ),
+            reverse=True,
+        )
+        rows = rows[offset:offset + size]
+        row_account_ids = [row.account_id for row in rows]
+
+    rewards = aggregate_sign_logs(
+        db,
+        SignLog.account_id,
+        SignLog.account_id.in_(row_account_ids),
+        SignLog.effective_status == "success",
+    ) if row_account_ids else {}
 
     result = []
     for row in rows:
@@ -300,23 +246,11 @@ def get_account_stats(
             "success_rate": round(float(row.success_rate or 0), 1),
             "total_reward": int(row.total_reward or 0),
             "total_reward_display": format_quota(int(row.total_reward or 0)),
-            "reward_totals": serialize_reward_totals(reward_totals_by_account.get(row.account_id, {})),
+            "reward_totals": serialize_reward_totals(rewards[row.account_id].reward_totals) if row.account_id in rewards else {},
             "streak_days": streaks.get(row.account_id, 0),
             "is_active": row.is_active,
             "health_status": row.health_status
         })
-
-    if sort_by == "streak_days":
-        result.sort(
-            key=lambda item: (
-                item["streak_days"],
-                item["success_count"],
-                item["success_rate"],
-                item["total_reward"],
-            ),
-            reverse=True
-        )
-        result = result[offset:offset + size]
 
     return ApiResponse(success=True, data={
         "items": result,
@@ -324,14 +258,6 @@ def get_account_stats(
         "page": page,
         "size": size
     })
-
-
-def _coerce_sign_date(value):
-    if hasattr(value, "date"):
-        return value.date()
-    if hasattr(value, "isoformat") and not isinstance(value, str):
-        return value
-    return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
 
 
 def _calculate_streak_from_dates(signed_dates: set) -> int:
@@ -354,20 +280,20 @@ def calculate_streaks(db: Session, account_ids: list[int]) -> dict[int, int]:
     if not account_ids:
         return {}
 
-    sign_date_expr = func.date(SignLog.sign_time)
     rows = (
-        db.query(SignLog.account_id, sign_date_expr.label("sign_date"))
+        db.query(SignLog.account_id, SIGN_DAY)
         .filter(
             SignLog.account_id.in_(account_ids),
-            SignLog.success == True
+            SignLog.completed,
+            SignLog.sign_time.isnot(None),
         )
-        .group_by(SignLog.account_id, sign_date_expr)
+        .group_by(SignLog.account_id, SIGN_DAY)
         .all()
     )
 
     signed_dates_by_account = {account_id: set() for account_id in account_ids}
     for account_id, sign_date in rows:
-        signed_dates_by_account.setdefault(account_id, set()).add(_coerce_sign_date(sign_date))
+        signed_dates_by_account[account_id].add(date.fromisoformat(sign_date))
 
     return {
         account_id: _calculate_streak_from_dates(signed_dates)
@@ -377,56 +303,37 @@ def calculate_streaks(db: Session, account_ids: list[int]) -> dict[int, int]:
 
 def calculate_streak(db: Session, account_id: int) -> int:
     """计算账号连续签到天数"""
-    logs = db.query(SignLog).filter(
-        SignLog.account_id == account_id,
-        SignLog.success == True
-    ).order_by(SignLog.sign_time.desc()).all()
-
-    if not logs:
-        return 0
-
-    # 按日期分组
-    signed_dates = set()
-    for log in logs:
-        signed_dates.add(log.sign_time.date())
-
-    return _calculate_streak_from_dates(signed_dates)
+    return calculate_streaks(db, [account_id])[account_id]
 
 
 @router.get("/export", response_model=ApiResponse)
 def export_stats(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
-    format: str = Query("json", enum=["json", "csv"]),
+    format: Literal["json", "csv"] = "json",
     db: Session = Depends(get_db)
 ):
     """导出签到统计数据"""
     query = db.query(SignLog, Account).join(Account, Account.id == SignLog.account_id)
 
-    if start_date:
-        try:
-            start = datetime.strptime(start_date, "%Y-%m-%d")
-            query = query.filter(SignLog.sign_time >= start)
-        except ValueError:
-            pass
-
-    if end_date:
-        try:
-            end = datetime.strptime(end_date, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
-            query = query.filter(SignLog.sign_time <= end)
-        except ValueError:
-            pass
+    start, end = _date_bounds(start_date, end_date)
+    if start is not None:
+        query = query.filter(SignLog.sign_time >= start)
+    if end is not None:
+        query = query.filter(SignLog.sign_time < end)
 
     logs = query.order_by(SignLog.sign_time.desc()).all()
 
     data = []
+    status_labels = {"success": "成功", "already_signed": "已签到", "failed": "失败"}
     for log, account in logs:
+        status = log.effective_status
         data.append({
             "date": log.sign_time.strftime("%Y-%m-%d %H:%M:%S"),
             "account": account.username,
-            "success": "成功" if log.success else "失败",
+            "success": status_labels[status],
             "message": log.message,
-            "reward": (log.reward_display or format_quota(log.reward_quota)) if log.success else "-"
+            "reward": (log.reward_display or format_quota(log.reward_quota or 0)) if status == "success" else "-"
         })
 
     if format == "csv":

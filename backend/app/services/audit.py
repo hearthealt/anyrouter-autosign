@@ -37,7 +37,9 @@ def log_action(
     target_id: Optional[int] = None,
     target_name: Optional[str] = None,
     detail: Optional[Any] = None,
-    request: Optional[Request] = None
+    request: Optional[Request] = None,
+    *,
+    commit: bool = True,
 ):
     """
     记录审计日志
@@ -52,6 +54,7 @@ def log_action(
         target_name: 目标名称
         detail: 详细信息（会被转为JSON）
         request: FastAPI 请求对象（用于获取IP和UA）
+        commit: 是否立即提交；设为 False 时由调用方提交同一事务
     """
     # 处理详细信息
     detail_json = None
@@ -85,6 +88,7 @@ def log_action(
     )
 
     db.add(audit_log)
-    db.commit()
+    if commit:
+        db.commit()
 
     return audit_log

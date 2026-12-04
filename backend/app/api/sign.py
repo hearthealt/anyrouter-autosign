@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Account, Platform, SignLog
+from app.models.sign_log import SIGN_STATUSES
 from app.schemas import (
     SignResult, SignLogResponse, BatchSignResult, BatchSignResponse, ApiResponse
 )
@@ -255,9 +256,9 @@ def get_all_sign_logs(
     status: Optional[Literal["success", "already_signed", "failed"]] = None,
 ):
     """获取所有签到日志，旧客户端仍可用 success 布尔值筛选。"""
-    query = db.query(SignLog, Account, Platform).join(
+    query = db.query(SignLog).join(
         Account, Account.id == SignLog.account_id
-    ).outerjoin(Platform, Platform.id == Account.platform_id)
+    )
     if account_id:
         query = query.filter(SignLog.account_id == account_id)
     try:
@@ -269,18 +270,16 @@ def get_all_sign_logs(
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail="签到日期格式错误") from exc
 
-    states = ("success", "already_signed", "failed")
-    effective_status = case(
-        (SignLog.status.in_(states), SignLog.status),
-        (SignLog.success.is_(True), "success"),
-        else_="failed",
-    )
+    effective_status = SignLog.effective_status
     if status is not None:
         query = query.filter(effective_status == status)
     elif success is not None:
         query = query.filter(SignLog.success == success)
 
-    counts = dict(query.with_entities(effective_status, func.count(SignLog.id)).group_by(effective_status).all())
+    count_row = query.with_entities(
+        *(func.count(case((effective_status == state, 1))) for state in SIGN_STATUSES)
+    ).one()
+    counts = dict(zip(SIGN_STATUSES, count_row))
     total = sum(counts.values())
 
     normalized_order = (sort_order or "desc").lower()
@@ -298,7 +297,9 @@ def get_all_sign_logs(
         sort_column = SignLog.sign_time
 
     offset = (page - 1) * size
-    logs = query.order_by(
+    logs = query.outerjoin(Platform, Platform.id == Account.platform_id).add_columns(
+        Account.username, Platform.id, Platform.name, Platform.base_url
+    ).order_by(
         desc(sort_column) if is_desc else asc(sort_column),
         SignLog.id.desc()
     ).offset(offset).limit(size).all()
@@ -307,7 +308,7 @@ def get_all_sign_logs(
         {
             "id": log.id,
             "account_id": log.account_id,
-            "username": account.username,
+            "username": username,
             "sign_time": log.sign_time,
             "success": log.success,
             "message": log.message,
@@ -315,15 +316,15 @@ def get_all_sign_logs(
             "reward_display": log.reward_display or format_quota(log.reward_quota),
             "reward_unit": log.reward_unit or "quota",
             "retry_count": log.retry_count,
-            "status": log.status if log.status in states else ("success" if log.success else "failed"),
+            "status": log.effective_status,
             "platform": {
-                "id": platform.id,
-                "name": platform.name,
-                "base_url": platform.base_url,
-            } if platform else None,
-            "platform_name": platform.name if platform else None,
+                "id": platform_id,
+                "name": platform_name,
+                "base_url": base_url,
+            } if platform_id is not None else None,
+            "platform_name": platform_name,
         }
-        for log, account, platform in logs
+        for log, username, platform_id, platform_name, base_url in logs
     ]
 
     return ApiResponse(success=True, data={

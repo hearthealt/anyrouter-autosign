@@ -63,9 +63,19 @@ def init_db():
     _migrate_account_login_schema()
     _migrate_account_note_schema()
     _migrate_account_proxy_schema()
+    _migrate_sign_log_indexes()
 
     # 初始化默认管理员
     _init_default_admin()
+
+
+def _migrate_sign_log_indexes():
+    """create_all 不会给已有的签到表补索引。"""
+    from app.models import SignLog
+
+    with engine.begin() as conn:
+        for index in SignLog.__table__.indexes:
+            index.create(bind=conn, checkfirst=True)
 
 
 def _migrate_api_endpoint_schema():

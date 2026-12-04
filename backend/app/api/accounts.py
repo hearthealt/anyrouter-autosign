@@ -1,12 +1,13 @@
 """
 账号管理 API
 """
-from datetime import datetime
 import json
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import String, asc, case, cast, desc, func, or_
-from sqlalchemy.orm import Query, Session
+from sqlalchemy import String, and_, asc, case, cast, desc, func, or_, select
+from sqlalchemy.orm import Query, Session, joinedload
 
 from app.database import get_db
 from app.models import Account, AccountGroup, SignLog, NotifyChannel, AccountNotify, ApiToken, User, AuditAction, Platform
@@ -105,11 +106,11 @@ def get_account_platform(account: Account) -> Optional[PlatformBrief]:
     return None
 
 
-def get_last_sign(db: Session, account_id: int) -> LastSign:
+def get_last_sign(db: Session, account_id: int) -> Optional[LastSign]:
     """获取最后签到信息"""
     log = db.query(SignLog).filter(
         SignLog.account_id == account_id
-    ).order_by(SignLog.sign_time.desc()).first()
+    ).order_by(SignLog.sign_time.desc(), SignLog.id.desc()).first()
 
     if log:
         return LastSign(
@@ -132,11 +133,8 @@ def get_account_notify_channels(db: Session, account_id: int) -> List[NotifyChan
     return [NotifyChannelBrief(id=c.id, type=c.type, name=c.name) for c in results]
 
 
-def get_group_brief(db: Session, group_id: Optional[int]) -> Optional[GroupBrief]:
+def get_group_brief(group: Optional[AccountGroup]) -> Optional[GroupBrief]:
     """获取分组简要信息"""
-    if not group_id:
-        return None
-    group = db.query(AccountGroup).filter(AccountGroup.id == group_id).first()
     if not group:
         return None
     return GroupBrief(id=group.id, name=group.name, color=group.color or "default")
@@ -442,7 +440,45 @@ def _create_account_record(db: Session, data: Any) -> Account:
     return account
 
 
-def build_account_response(db: Session, account: Account) -> AccountResponse:
+@dataclass
+class _AccountListDetails:
+    notify_channels: list[NotifyChannelBrief] = field(default_factory=list)
+    last_sign: LastSign | None = None
+
+
+def _latest_sign_column(column):
+    return (
+        select(column)
+        .where(SignLog.account_id == Account.id)
+        .order_by(SignLog.sign_time.desc(), SignLog.id.desc())
+        .limit(1)
+        .correlate(Account)
+        .scalar_subquery()
+    )
+
+
+def _build_account_list(db: Session, accounts: list[Account]) -> list[AccountResponse]:
+    details = {account.id: _AccountListDetails() for account in accounts}
+    account_ids = list(details)
+    # 无分页的旧客户端仍可取整表；分批避免超出 SQLite 绑定参数限制。
+    for start in range(0, len(account_ids), 500):
+        batch = account_ids[start:start + 500]
+        last_signs = db.query(SignLog.account_id, SignLog.sign_time, SignLog.success, SignLog.message).select_from(Account).join(
+            SignLog, SignLog.id == _latest_sign_column(SignLog.id)
+        ).filter(Account.id.in_(batch)).all()
+        for account_id, sign_time, success, message in last_signs:
+            details[account_id].last_sign = LastSign(time=sign_time, success=success, message=message)
+
+        channels = db.query(AccountNotify.account_id, NotifyChannel.id, NotifyChannel.type, NotifyChannel.name).join(
+            NotifyChannel, NotifyChannel.id == AccountNotify.channel_id
+        ).filter(AccountNotify.account_id.in_(batch), AccountNotify.is_enabled.is_(True)).order_by(AccountNotify.id).all()
+        for account_id, channel_id, channel_type, name in channels:
+            details[account_id].notify_channels.append(NotifyChannelBrief(id=channel_id, type=channel_type, name=name))
+
+    return [build_account_response(db, account, details=details[account.id]) for account in accounts]
+
+
+def build_account_response(db: Session, account: Account, *, details: _AccountListDetails | None = None) -> AccountResponse:
     """统一构造账号响应。"""
     total_quota = account.cached_quota + account.cached_used_quota
     platform = get_account_platform(account)
@@ -469,13 +505,13 @@ def build_account_response(db: Session, account: Account) -> AccountResponse:
         created_at=account.created_at,
         updated_at=account.updated_at,
         platform=platform,
-        notify_channels=get_account_notify_channels(db, account.id),
-        last_sign=get_last_sign(db, account.id),
+        notify_channels=details.notify_channels if details is not None else get_account_notify_channels(db, account.id),
+        last_sign=details.last_sign if details is not None else get_last_sign(db, account.id),
         health_status=account.health_status or "unknown",
         health_message=account.health_message,
         last_health_check=account.last_health_check,
         group_id=account.group_id,
-        group=get_group_brief(db, account.group_id),
+        group=get_group_brief(account.group),
         cached_quota=account.cached_quota,
         cached_used_quota=account.cached_used_quota,
         quota_display=format_quota(account.cached_quota),
@@ -488,20 +524,9 @@ def build_accounts_query(
     keyword: Optional[str] = None,
     platform_id: Optional[int] = None,
     group_id: Optional[int] = None
-) -> Tuple[Query, Query]:
+) -> Query:
     """构造账号列表基础查询。"""
-    last_sign_subquery = db.query(
-        SignLog.account_id.label("account_id"),
-        func.max(SignLog.sign_time).label("last_sign_time")
-    ).group_by(SignLog.account_id).subquery()
-
-    query = db.query(Account).outerjoin(
-        Platform, Platform.id == Account.platform_id
-    ).outerjoin(
-        AccountGroup, AccountGroup.id == Account.group_id
-    ).outerjoin(
-        last_sign_subquery, last_sign_subquery.c.account_id == Account.id
-    )
+    query = db.query(Account)
 
     cleaned_keyword = clean_optional_str(keyword)
     if cleaned_keyword:
@@ -510,7 +535,7 @@ def build_accounts_query(
             Account.username.ilike(like_pattern),
             Account.display_name.ilike(like_pattern),
             Account.note.ilike(like_pattern),
-            Platform.name.ilike(like_pattern),
+            Account.platform.has(Platform.name.ilike(like_pattern)),
             Account.external_user_id.ilike(like_pattern),
             cast(Account.anyrouter_user_id, String).ilike(like_pattern)
         ))
@@ -521,72 +546,21 @@ def build_accounts_query(
     if group_id is not None:
         query = query.filter(Account.group_id == group_id)
 
-    return query, last_sign_subquery
-
-
-def apply_account_status_filter(
-    query: Query,
-    status: Optional[str],
-    last_sign_subquery: Query,
-    today_start: datetime
-) -> Query:
-    """应用账号状态筛选。"""
-    if not status:
-        return query
-
-    if status == "normal":
-        # 正常包含已启用且当前没有异常标记的账号；unknown/未检查不再单独作为账号状态。
-        return query.filter(
-            Account.is_active == True,
-            or_(
-                Account.health_status != "unhealthy",
-                Account.health_status.is_(None),
-            ),
-        )
-    if status == "healthy":
-        # 兼容旧客户端的筛选参数。
-        return query.filter(Account.is_active == True, Account.health_status == "healthy")
-    if status == "unhealthy":
-        return query.filter(Account.is_active == True, Account.health_status == "unhealthy")
-    if status == "pending":
-        return query.filter(
-            Account.is_active == True,
-            or_(
-                last_sign_subquery.c.last_sign_time.is_(None),
-                last_sign_subquery.c.last_sign_time < today_start
-            )
-        )
-    if status == "disabled":
-        return query.filter(Account.is_active == False)
-
     return query
 
 
-def build_accounts_summary(
-    base_query: Query,
-    last_sign_subquery: Query,
-    today_start: datetime
-) -> dict:
-    """构造账号列表汇总信息。"""
-    summary_query = base_query.order_by(None)
-    active_query = summary_query.filter(Account.is_active == True)
-
-    active_count = active_query.count()
-    unhealthy_count = active_query.filter(Account.health_status == "unhealthy").count()
-
+def _account_status_conditions(today_start: datetime) -> dict:
+    active = Account.is_active.is_(True)
+    signed_since_start = select(SignLog.id).where(
+        SignLog.account_id == Account.id, SignLog.sign_time >= today_start
+    ).exists()
     return {
-        "total": summary_query.count(),
-        "active_count": active_count,
-        # 三种账号状态：正常、异常、禁用。正常优先覆盖 unknown/未检查。
-        "normal_count": active_count - unhealthy_count,
-        # 保留旧字段，避免旧客户端读取摘要时出现兼容问题。
-        "healthy_count": active_query.filter(Account.health_status == "healthy").count(),
-        "unhealthy_count": unhealthy_count,
-        "disabled_count": summary_query.filter(Account.is_active == False).count(),
-        "pending_count": active_query.filter(or_(
-            last_sign_subquery.c.last_sign_time.is_(None),
-            last_sign_subquery.c.last_sign_time < today_start
-        )).count()
+        "active": active,
+        "normal": and_(active, or_(Account.health_status != "unhealthy", Account.health_status.is_(None))),
+        "healthy": and_(active, Account.health_status == "healthy"),
+        "unhealthy": and_(active, Account.health_status == "unhealthy"),
+        "disabled": Account.is_active.is_(False),
+        "pending": and_(active, ~signed_since_start),
     }
 
 
@@ -594,7 +568,6 @@ def apply_account_sort(
     query: Query,
     sort_by: Optional[str],
     sort_order: str,
-    last_sign_subquery: Query
 ) -> Query:
     """应用账号列表排序。"""
     normalized_order = (sort_order or "desc").lower()
@@ -606,14 +579,16 @@ def apply_account_sort(
     if sort_by == "username":
         sort_column = Account.username
     elif sort_by == "platform":
+        query = query.outerjoin(Platform, Platform.id == Account.platform_id)
         sort_column = Platform.name
     elif sort_by == "group":
+        query = query.outerjoin(AccountGroup, AccountGroup.id == Account.group_id)
         sort_column = AccountGroup.name
     elif sort_by == "quota":
         sort_column = Account.cached_quota
     elif sort_by == "last_sign":
-        sort_column = last_sign_subquery.c.last_sign_time
-        null_rank = case((last_sign_subquery.c.last_sign_time.is_(None), 1), else_=0)
+        sort_column = _latest_sign_column(SignLog.sign_time)
+        null_rank = case((sort_column.is_(None), 1), else_=0)
         return query.order_by(
             null_rank.asc(),
             desc(sort_column) if is_desc else asc(sort_column),
@@ -644,21 +619,28 @@ def get_accounts(
     db: Session = Depends(get_db)
 ):
     """获取账号列表"""
-    base_query, last_sign_subquery = build_accounts_query(
+    base_query = build_accounts_query(
         db=db,
         keyword=keyword,
         platform_id=platform_id,
         group_id=group_id
     )
+    eager_loads = (joinedload(Account.platform), joinedload(Account.group))
 
     if all(param is None for param in (page, size, keyword, platform_id, group_id, status, sort_by)):
-        accounts = base_query.order_by(Account.created_at.desc()).all()
-        return ApiResponse(success=True, data=[build_account_response(db, account) for account in accounts])
+        accounts = base_query.options(*eager_loads).order_by(Account.created_at.desc()).all()
+        return ApiResponse(success=True, data=_build_account_list(db, accounts))
 
     today_start = datetime.combine(datetime.now().date(), datetime.min.time())
-    summary = build_accounts_summary(base_query, last_sign_subquery, today_start)
-    filtered_query = apply_account_status_filter(base_query, status, last_sign_subquery, today_start)
-    total = filtered_query.order_by(None).count()
+    conditions = _account_status_conditions(today_start)
+    summary = base_query.with_entities(
+        func.count(Account.id).label("total"),
+        *(func.count(case((condition, 1))).label(f"{key}_count") for key, condition in conditions.items()),
+    ).one()._asdict()
+    # active_count 是汇总字段，不是旧 API 的状态筛选值。
+    condition = conditions.get(status) if status != "active" else None
+    filtered_query = base_query.filter(condition) if condition is not None else base_query
+    total = summary[f"{status}_count"] if condition is not None else summary["total"]
 
     resolved_page = max(page or 1, 1)
     resolved_size = min(max(size or 10, 1), 100)
@@ -666,13 +648,12 @@ def get_accounts(
         filtered_query,
         sort_by=sort_by,
         sort_order=sort_order,
-        last_sign_subquery=last_sign_subquery
-    ).offset((resolved_page - 1) * resolved_size).limit(resolved_size).all()
+    ).options(*eager_loads).offset((resolved_page - 1) * resolved_size).limit(resolved_size).all()
 
     return ApiResponse(
         success=True,
         data={
-            "items": [build_account_response(db, account) for account in accounts],
+            "items": _build_account_list(db, accounts),
             "total": total,
             "page": resolved_page,
             "size": resolved_size,

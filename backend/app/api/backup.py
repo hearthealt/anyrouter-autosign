@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 from datetime import datetime
 from typing import Any, Optional
 
@@ -51,6 +52,7 @@ from app.utils.platform import (
 from app.utils.proxy import normalize_proxy_mode, normalize_proxy_url, validate_proxy_url
 
 router = APIRouter(prefix="/backup", tags=["备份恢复"])
+logger = logging.getLogger(__name__)
 
 REMOVED_SETTING_KEYS = {
     "anyrouter_proxy_enabled",
@@ -64,6 +66,7 @@ MAX_ACCOUNTS = 10_000
 MAX_SIGN_LOGS = 100_000
 MAX_NOTIFY_CHANNELS = 500
 MAX_ACCOUNT_NOTIFIES = 50_000
+MAX_SETTINGS = 1_000
 VALID_AUTH_TYPES = {"none", "custom", "bearer", "cookie", "header", "basic", SCHEME_REFRESH}
 # New API 平台只用到其中两种令牌方案，其余一律视为旧的 session cookie 方案
 VALID_NEW_API_AUTH_TYPES = {"none", "cookie", "bearer", SCHEME_REFRESH}
@@ -137,7 +140,7 @@ def parse_datetime(value: Any) -> Optional[datetime]:
     try:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=None)
     except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=f"备份中的时间格式无效: {value}") from exc
+        raise HTTPException(status_code=400, detail="备份中的签到时间格式无效") from exc
 
 
 def parse_auth_data(value: Any) -> Optional[str]:
@@ -159,11 +162,25 @@ def parse_auth_data(value: Any) -> Optional[str]:
     return encoded
 
 
+def _backup_integer(value: Any, field: str) -> int:
+    if type(value) not in (int, str):
+        raise HTTPException(status_code=400, detail=f"备份字段 {field} 必须是整数")
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"备份字段 {field} 必须是整数") from exc
+    if not -(2**63) <= number < 2**63:
+        raise HTTPException(status_code=400, detail=f"备份字段 {field} 超出整数范围")
+    return number
+
+
 def validate_backup_shape(backup_data: Any) -> dict[str, Any]:
     if not isinstance(backup_data, dict):
         raise HTTPException(status_code=400, detail="备份根节点必须是 JSON 对象")
     if backup_data.get("version") != "1.0":
         raise HTTPException(status_code=400, detail="不支持的备份版本")
+    if "credentials_included" in backup_data and not isinstance(backup_data["credentials_included"], bool):
+        raise HTTPException(status_code=400, detail="备份字段 credentials_included 必须是布尔值")
 
     limits = {
         "platforms": MAX_PLATFORMS,
@@ -171,13 +188,53 @@ def validate_backup_shape(backup_data: Any) -> dict[str, Any]:
         "sign_logs": MAX_SIGN_LOGS,
         "notify_channels": MAX_NOTIFY_CHANNELS,
         "account_notifies": MAX_ACCOUNT_NOTIFIES,
+        "settings": MAX_SETTINGS,
     }
+    id_fields = {
+        "platforms": ("id",),
+        "accounts": ("id", "platform_id"),
+        "sign_logs": ("account_id",),
+        "notify_channels": ("id",),
+        "account_notifies": ("account_id", "channel_id"),
+    }
+    text_fields = {
+        "platforms": ("name", "base_url", "adapter_type", "sign_mode", "sign_api", "checkin_api", "user_api",
+                      "console_url", "models_api", "groups_api", "token_api", "status_api", "captcha_api"),
+        "accounts": ("username", "display_name", "note", "auth_type", "proxy_mode", "proxy_url", "health_status",
+                     "health_message", "session_cookie", "login_username", "login_password"),
+        "sign_logs": ("sign_time", "message", "reward_display", "reward_unit", "status"),
+        "notify_channels": ("name", "type", "config"),
+        "account_notifies": ("notify_config",),
+        "settings": ("key", "value"),
+    }
+    unique_fields = {"platforms": "id", "accounts": "id", "notify_channels": "id", "settings": "key"}
     for key, limit in limits.items():
         value = backup_data.get(key, [])
         if not isinstance(value, list):
             raise HTTPException(status_code=400, detail=f"备份字段 {key} 必须是数组")
         if len(value) > limit:
             raise HTTPException(status_code=400, detail=f"备份字段 {key} 数量不能超过 {limit}")
+        unique_field = unique_fields.get(key)
+        seen = set()
+        for idx, item in enumerate(value):
+            position = f"{key}[{idx}]"
+            if not isinstance(item, dict):
+                raise HTTPException(status_code=400, detail=f"备份字段 {position} 必须是对象")
+            for field in id_fields.get(key, ()):
+                if item.get(field) is not None and type(item[field]) not in (int, str):
+                    raise HTTPException(status_code=400, detail=f"备份字段 {position}.{field} 必须是整数或文本 ID")
+            for field in text_fields[key]:
+                if item.get(field) is not None and not isinstance(item[field], str):
+                    raise HTTPException(status_code=400, detail=f"备份字段 {position}.{field} 必须是文本")
+            if unique_field and item.get(unique_field) not in (None, ""):
+                identity = item[unique_field]
+                if identity in seen:
+                    raise HTTPException(status_code=400, detail=f"备份字段 {position}.{unique_field} 重复")
+                seen.add(identity)
+            if key == "sign_logs":
+                for field in ("reward_quota", "retry_count"):
+                    if item.get(field) not in (None, ""):
+                        item[field] = _backup_integer(item[field], f"{position}.{field}")
     return backup_data
 
 
@@ -346,6 +403,8 @@ async def import_backup(
         raise HTTPException(status_code=400, detail="备份文件必须使用 UTF-8 编码") from exc
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail=f"无效的备份文件格式：第 {exc.lineno} 行") from exc
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(status_code=400, detail="备份文件中的 JSON 数值或嵌套层级无效") from exc
 
     imported_counts = {
         "platforms": 0,
@@ -482,10 +541,7 @@ async def import_backup(
             if adapter_type != ADAPTER_TYPE_HTTP:
                 raw_user_id = item.get("anyrouter_user_id", item.get("anrouter_user_id", item.get("user_id")))
                 if raw_user_id not in (None, ""):
-                    try:
-                        imported_user_id = int(raw_user_id)
-                    except (TypeError, ValueError) as exc:
-                        raise HTTPException(status_code=400, detail=f"账号 {old_id} 的 User ID 无效") from exc
+                    imported_user_id = _backup_integer(raw_user_id, "accounts.user_id")
                 if imported_external_id is None and imported_user_id is not None:
                     imported_external_id = str(imported_user_id)
                 existing_query = db.query(Account).filter(Account.platform_id == mapped_platform_id)
@@ -649,7 +705,6 @@ async def import_backup(
                 db.add(SignLog(**values))
                 imported_counts["sign_logs"] += 1
 
-        db.commit()
         log_action(
             db=db,
             action=AuditAction.BACKUP_IMPORT,
@@ -658,7 +713,9 @@ async def import_backup(
             target_type="backup",
             detail={"overwrite": overwrite, "imported": imported_counts},
             request=request,
+            commit=False,
         )
+        db.commit()
         result_data = {**imported_counts, "credentials_included": credentials_included}
         if import_warnings:
             result_data["warnings"] = import_warnings
@@ -668,7 +725,8 @@ async def import_backup(
         raise
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"导入失败: {exc}") from exc
+        logger.error("备份导入失败（%s）", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="备份导入失败，请查看系统日志") from exc
 
 
 @router.get("/info", response_model=ApiResponse)
