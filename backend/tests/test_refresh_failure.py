@@ -62,6 +62,40 @@ class RefreshFailureTests(unittest.TestCase):
                 self.assertFalse(failure.exception.needs_relogin)
                 session.post.assert_called_once()
 
+    def test_refresh_solves_anti_crawler_challenge_before_retrying(self):
+        challenge = SimpleNamespace(status_code=200, text="<script>var arg1='x'; acw_sc__v2</script>")
+        success = Mock(
+            status_code=200,
+            text=json.dumps({
+                "success": True,
+                "data": {"access_token": "mock-access", "access_expires_at": 1_800_000_000},
+            }),
+            cookies={"new_api_refresh": "rotated-refresh"},
+        )
+        success.json.return_value = json.loads(success.text)
+        session = Mock()
+        session.post.side_effect = [challenge, success]
+        with patch.object(anrouter_service, "_get_session", return_value=session), patch.object(
+            anrouter_service.anti_crawler, "solve", return_value="mock-acw"
+        ) as solve, patch("app.services.anrouter.time.sleep") as sleep:
+            result = anrouter_service.refresh_dashboard_token("https://platform.invalid", "mock-refresh")
+
+        self.assertEqual(result["access_token"], "mock-access")
+        self.assertEqual(result["refresh_token"], "rotated-refresh")
+        solve.assert_called_once_with(challenge.text)
+        sleep.assert_called_once()
+        self.assertEqual(session.post.call_count, 2)
+        # ``cookies`` is the same dict for both attempts and is mutated after the challenge.
+        self.assertEqual(
+            session.post.call_args_list[0].kwargs["cookies"],
+            {"new_api_refresh": "mock-refresh", "acw_sc__v2": "mock-acw"},
+        )
+        self.assertEqual(
+            session.post.call_args_list[1].kwargs["cookies"],
+            {"new_api_refresh": "mock-refresh", "acw_sc__v2": "mock-acw"},
+        )
+        self.assertNotIn("cookie", session.post.call_args.kwargs["headers"])
+
     def test_blocked_refresh_is_not_repeated_or_treated_as_password_failure(self):
         account = SimpleNamespace(
             id=17,

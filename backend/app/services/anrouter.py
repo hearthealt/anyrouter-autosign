@@ -868,6 +868,24 @@ class AnyRouterService:
         """
         return self._solve_captcha_with_builtin_ocr(captcha_data, session=session, trace_id=trace_id)
 
+    def _retry_after_anti_crawler_challenge(
+        self,
+        response: requests.Response,
+        cookies: Dict[str, str],
+        request: Any,
+    ) -> requests.Response:
+        """响应是反爬挑战时求解一次，并带上 ``acw_sc__v2`` 重试。"""
+        if not self._is_anti_crawler_challenge(response.text):
+            return response
+
+        result = self.anti_crawler.solve(response.text)
+        if not result:
+            return response
+
+        cookies["acw_sc__v2"] = result
+        time.sleep(2)
+        return request()
+
     def _post_with_anti_crawler_retry(
         self,
         session: requests.Session,
@@ -883,28 +901,17 @@ class AnyRouterService:
             headers,
             kwargs,
         )
-        response = session.post(
-            url,
-            headers=request_headers,
-            cookies=cookies,
-            timeout=settings.request_timeout,
-            **request_kwargs,
-        )
 
-        if self._is_anti_crawler_challenge(response.text):
-            result = self.anti_crawler.solve(response.text)
-            if result:
-                cookies["acw_sc__v2"] = result
-                time.sleep(2)
-                response = session.post(
-                    url,
-                    headers=request_headers,
-                    cookies=cookies,
-                    timeout=settings.request_timeout,
-                    **request_kwargs,
-                )
+        def request() -> requests.Response:
+            return session.post(
+                url,
+                headers=request_headers,
+                cookies=cookies,
+                timeout=settings.request_timeout,
+                **request_kwargs,
+            )
 
-        return response
+        return self._retry_after_anti_crawler_challenge(request(), cookies, request)
 
     def _request_with_anti_crawler_retry(
         self,
@@ -926,28 +933,17 @@ class AnyRouterService:
             )
 
         request_fn = getattr(session, method.lower())
-        response = request_fn(
-            url,
-            headers=headers,
-            cookies=cookies,
-            timeout=settings.request_timeout,
-            **kwargs,
-        )
 
-        if self._is_anti_crawler_challenge(response.text):
-            result = self.anti_crawler.solve(response.text)
-            if result:
-                cookies["acw_sc__v2"] = result
-                time.sleep(2)
-                response = request_fn(
-                    url,
-                    headers=headers,
-                    cookies=cookies,
-                    timeout=settings.request_timeout,
-                    **kwargs,
-                )
+        def request() -> requests.Response:
+            return request_fn(
+                url,
+                headers=headers,
+                cookies=cookies,
+                timeout=settings.request_timeout,
+                **kwargs,
+            )
 
-        return response
+        return self._retry_after_anti_crawler_challenge(request(), cookies, request)
 
     def _parse_json_response(self, response: requests.Response, parse_error_message: str) -> Tuple[bool, Dict[str, Any]]:
         """解析 JSON 响应，统一处理空响应和解析错误。"""
@@ -1264,13 +1260,22 @@ class AnyRouterService:
         # 少了这个头会直接 403 AUTH_ORIGIN_FORBIDDEN
         headers["origin"] = origin
         headers["referer"] = f"{origin}/"
-        headers["cookie"] = f"{REFRESH_COOKIE_NAME}={token}"
+        cookies = {REFRESH_COOKIE_NAME: token}
 
         def post_refresh() -> requests.Response:
-            return session.post(url, headers=headers, timeout=settings.request_timeout)
+            return session.post(
+                url,
+                headers=headers,
+                cookies=cookies,
+                timeout=settings.request_timeout,
+            )
 
         try:
-            response = post_refresh()
+            response = self._retry_after_anti_crawler_challenge(
+                post_refresh(),
+                cookies,
+                post_refresh,
+            )
             if response.status_code == 409 and self._extract_auth_error_code(response) == AUTH_CODE_REFRESH_RACE:
                 # 重放窗口内用同一个旧 token 重试，服务端会返回同一份轮换结果
                 time.sleep(REFRESH_RACE_RETRY_SECONDS)

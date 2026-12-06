@@ -1,5 +1,12 @@
 # 更新日志
 
+## 0.0.11
+
+### 刷新令牌
+
++ [修复] 使用 Refresh Token 刷新 Access Token 时自动求解阿里云盾挑战，并在携带 `acw_sc__v2` 后重试，不再将正常反爬挑战直接报告为刷新失败
++ [优化] 刷新令牌通过 Session cookie 参数发送，避免手工 Cookie 头与 Session cookie jar 冲突
+
 ## 0.0.10
 
 ### Web 界面与账号管理
