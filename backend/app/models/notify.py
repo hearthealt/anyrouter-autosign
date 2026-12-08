@@ -53,3 +53,13 @@ class WeChatBinding(Base):
     code = Column(String(16), unique=True, nullable=True)
     openid = Column(String(128), nullable=True)
     expires_at = Column(Integer, nullable=False, index=True)
+
+
+class WeChatNotificationDetail(Base):
+    """签到通知发出时的详情快照，不随重试更新。"""
+
+    __tablename__ = "wechat_notification_details"
+
+    id = Column(String(32), primary_key=True)
+    payload = Column(Text, nullable=False)
+    expires_at = Column(Integer, nullable=False, index=True)

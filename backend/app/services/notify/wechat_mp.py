@@ -1,112 +1,86 @@
-"""
-微信公众号推送服务
-"""
+"""微信公众号推送服务。"""
 import logging
-from datetime import datetime
-from typing import Dict, Any, Optional
+import re
+from typing import Any
+
+from sqlalchemy.orm import Session
 
 from .base import NotifyBase, NotifyFactory
 from .wechat_api import WeChatAPIError, call_wechat
+from .wechat_detail import WeChatNotice, WeChatSignSummary
 
 logger = logging.getLogger(__name__)
+# 为现有四字段模板保留短预览；长文本只在登录后的网页显示。
+KEYWORD_LIMIT = 20
+
+
+def _short_keyword(value: str) -> str:
+    text = " ".join(value.split())
+    return text if len(text) <= KEYWORD_LIMIT else text[:KEYWORD_LIMIT - 1].rstrip() + "…"
+
+
+def _sign_result_keyword(summary: WeChatSignSummary, *, is_test: bool) -> str:
+    prefix = "测试 · " if is_test else ""
+    if summary.total > 0 and summary.already_signed == summary.total:
+        return f"{prefix}全部已签到"
+
+    completed = f"{summary.success + summary.already_signed}/{summary.total}"
+    if summary.failed:
+        # 大批量时先缩短标签，无法同时保留时优先显示完整失败数。
+        results = (
+            f"完成 {completed} · 失败 {summary.failed}",
+            f"完{completed} 败{summary.failed}",
+            f"失败 {summary.failed}",
+            "有签到失败",
+        )
+    else:
+        results = (f"完成 {completed}", f"完{completed}", "签到完成")
+    return prefix + next(result for result in results if len(prefix) + len(result) <= KEYWORD_LIMIT)
+
+
+def _sign_summary_keyword(summary: WeChatSignSummary, detail_url: str) -> str:
+    reward = " ".join(summary.reward.split())
+    info = "无新增奖励" if not reward or re.fullmatch(r"[$¥￥]?0(?:\.0+)?", reward) else f"奖励 {reward}"
+    hint = " · 查看原因" if detail_url and summary.failed else ""
+    if len(info) + len(hint) > KEYWORD_LIMIT:
+        info = "奖励见详情" if detail_url else "奖励见签到日志"
+    return info + hint
 
 
 @NotifyFactory.register("wechat_mp")
 class WeChatMPNotify(NotifyBase):
-    """微信公众号推送"""
+    """微信公众号推送。"""
 
     @staticmethod
-    def _parse_sign_summary(content: str) -> Dict[str, str]:
-        """解析定时签到汇总内容，供微信公众号模板压缩展示。"""
-        result: Dict[str, str] = {}
-        failed_items = []
-        in_failed_section = False
+    def _build_template_data(notice: WeChatNotice, detail_url: str) -> dict[str, dict[str, str]]:
+        if notice.summary:
+            result = _sign_result_keyword(notice.summary, is_test=notice.kind == "test")
+            info = _sign_summary_keyword(notice.summary, detail_url)
+        elif notice.kind == "health":
+            result = "凭证异常"
+            info = "查看原因" if detail_url else "请检查账号凭证"
+        else:
+            result = notice.title.split(" - ", 1)[0]
+            info = "点击查看详情" if detail_url else "AnyRouter 通知"
+        values = (result, "AnyRouter", notice.sent_at.strftime("%Y-%m-%d %H:%M"), info)
+        return {f"keyword{i}": {"value": _short_keyword(value)} for i, value in enumerate(values, 1)}
 
-        for raw_line in (content or "").splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            if line == "失败账号:":
-                in_failed_section = True
-                continue
-            if in_failed_section:
-                failed_items.append(line.lstrip("- ").strip())
-                continue
-            if ":" not in line:
-                continue
-
-            key, value = line.split(":", 1)
-            result[key.strip()] = value.strip()
-
-        if failed_items:
-            result["失败账号"] = "；".join(failed_items[:2])
-        return result
-
-    @staticmethod
-    def _format_summary_time(value: str) -> str:
-        try:
-            return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").strftime("%Y年%m月%d日 %H:%M:%S")
-        except (TypeError, ValueError):
-            return value
-
-    def _build_template_data(self, title: str, content: str) -> Dict[str, Dict[str, str]]:
-        summary = self._parse_sign_summary(content)
-        if summary.get("本次签到账号"):
-            fail_count = summary.get("失败", "0 个")
-            has_failures = not fail_count.startswith("0")
-            detail = summary.get("失败账号") or "无失败账号"
-            return {
-                "keyword1": {
-                    "value": f"账号{summary.get('本次签到账号')} 成功{summary.get('成功', '0 个')} 失败{fail_count}",
-                    "color": "#ff6b6b" if has_failures else "#51cf66"
-                },
-                "keyword2": {
-                    "value": f"已签{summary.get('已签到', '0 个')} 奖励{summary.get('签到奖励', '$0.00')}",
-                    "color": "#606266"
-                },
-                "keyword3": {
-                    "value": self._format_summary_time(summary.get("执行时间", "")),
-                    "color": "#909399"
-                },
-                "keyword4": {
-                    "value": detail,
-                    "color": "#ff6b6b" if has_failures else "#606266"
-                }
-            }
-
-        current_time = datetime.now().strftime('%Y年%m月%d日 %H:%M:%S')
-        status = "成功" if "成功" in title else "失败"
-        return {
-            "keyword1": {
-                "value": title,
-                "color": "#ff6b6b" if status == "失败" else "#51cf66"
-            },
-            "keyword2": {
-                "value": "AnyRouter签到",
-                "color": "#909399"
-            },
-            "keyword3": {
-                "value": current_time,
-                "color": "#909399"
-            },
-            "keyword4": {
-                "value": content,
-                "color": "#606266"
-            }
-        }
-
-    def send(self, title: str, content: str, account_config: Optional[Dict[str, Any]] = None) -> bool:
-        openid = (account_config or {}).get("openid") or self.config.get("openid")
+    def send_notice(self, notice: WeChatNotice, db: Session | None = None, *, openid: str | None = None) -> bool:
+        openid = openid or self.config.get("openid")
         if not openid:
             logger.error("未提供 OpenID")
             return False
 
+        detail_url = notice.detail_url(db, self.config.get("detail_origin", "")) if db is not None else ""
+        payload = {
+            "touser": openid,
+            "template_id": self.config.get("template_id"),
+            "data": self._build_template_data(notice, detail_url),
+        }
+        if detail_url:
+            payload["url"] = detail_url
         try:
-            result = call_wechat(self.config, "message/template/send", {
-                "touser": openid,
-                "template_id": self.config.get("template_id"),
-                "data": self._build_template_data(title, content),
-            })
+            result = call_wechat(self.config, "message/template/send", payload)
         except WeChatAPIError as exc:
             logger.error("微信公众号推送失败: %s", exc)
             return False
@@ -117,5 +91,28 @@ class WeChatMPNotify(NotifyBase):
         logger.info("微信公众号推送成功")
         return True
 
-    def test(self) -> bool:
-        return self.send("测试消息", "这是一条 AnyRouter 测试通知。")
+    def send(self, title: str, content: str, account_config: dict[str, Any] | None = None) -> bool:
+        return self.send_notice(WeChatNotice(title, content), openid=(account_config or {}).get("openid"))
+
+    def test(self, db: Session | None = None) -> bool:
+        rows = [
+            (True, False, "+$0.20"),
+            (True, False, "+$0.30"),
+            (True, True, ""),
+            (False, False, "模拟失败：上游请求超时。"),
+            (True, False, "+$0.15"),
+        ]
+        notice = WeChatNotice(
+            "签到推送测试（示例）", "", kind="test",
+            summary=WeChatSignSummary(total=len(rows), success=3, already_signed=1, failed=1, reward="$0.65"),
+            account_results=[
+                {
+                    "username": f"演示账号 {i:02d}",
+                    "success": success,
+                    "already_signed": already_signed,
+                    "message": message,
+                }
+                for i, (success, already_signed, message) in enumerate(rows, 1)
+            ],
+        )
+        return self.send_notice(notice, db)

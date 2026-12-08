@@ -13,6 +13,7 @@ from app.models.notify import NotifyProvider
 
 from .base import NotifyFactory
 from .email import EmailNotify
+from .wechat_detail import normalize_detail_origin
 from .wechat_mp import WeChatMPNotify
 
 # 保留历史渠道和发件配置的存储类型，避免升级后失效。
@@ -31,6 +32,7 @@ ENV_FIELDS = {
         "app_id": "wechat_mp_app_id",
         "app_secret": "wechat_mp_app_secret",
         "template_id": "wechat_mp_template_id",
+        "detail_origin": "wechat_mp_detail_origin",
         "qr_url": "wechat_mp_qr_url",
         "callback_token": "wechat_mp_callback_token",
         "encoding_aes_key": "wechat_mp_encoding_aes_key",
@@ -95,8 +97,10 @@ def _saved_values(row: NotifyProvider | None) -> dict[str, str]:
 
 def _effective_values(kind: str, overrides: dict[str, str]) -> dict[str, str]:
     defaults = {key: getattr(settings, env_key).strip() for key, env_key in ENV_FIELDS[kind].items()}
-    if kind != MANAGED_EMAIL:
-        return {key: overrides.get(key, value).strip() for key, value in defaults.items()}
+    if kind == WECHAT_MP:
+        config = {key: overrides.get(key, value).strip() for key, value in defaults.items()}
+        config["detail_origin"] = normalize_detail_origin(config["detail_origin"])
+        return config
 
     legacy_from = settings.qq_smtp_from.strip()
     legacy_code = settings.qq_smtp_auth_code.strip()
@@ -180,6 +184,11 @@ def save_provider(db: Session, kind: str, values: dict[str, str]) -> None:
             raise ValueError("发件邮箱格式不正确")
         if key in {"app_id", "template_id"} and (not ID_PATTERN.fullmatch(value) or (key == "app_id" and len(value) > 64)):
             raise ValueError("AppID 或模板 ID 格式不正确")
+        if key == "detail_origin":
+            origin = normalize_detail_origin(value)
+            if not origin:
+                raise ValueError("详情页地址请填写公网 HTTPS 源，不要带路径、查询参数或账号密码")
+            updates[key] = origin
         if key == "qr_url" and not valid_qr_url(value):
             raise ValueError("二维码图片需要使用 HTTPS 地址")
         if key == "callback_token" and not TOKEN_PATTERN.fullmatch(value):
@@ -216,6 +225,8 @@ def save_provider(db: Session, kind: str, values: dict[str, str]) -> None:
 
 
 def create_channel_notifier(db: Session, channel_type: str, config: dict):
+    if channel_type == "wechat_mp":
+        return WeChatMPNotify({**config, "detail_origin": get_provider(db, WECHAT_MP)["detail_origin"]})
     if channel_type not in MANAGED_TYPES:
         return NotifyFactory.create(channel_type, config)
     provider = get_provider(db, channel_type)

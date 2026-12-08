@@ -1,5 +1,5 @@
 <template>
-  <router-view v-if="isLoginPage" />
+  <router-view v-if="isLoginPage || route.meta.standalone" />
   <div v-else class="shell">
     <a class="skip-link" href="#main-content">跳到内容</a>
     <header class="site-header">

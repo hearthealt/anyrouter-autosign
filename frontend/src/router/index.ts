@@ -6,6 +6,7 @@ const Dashboard = () => import('../views/Dashboard.vue')
 const Accounts = () => import('../views/Accounts.vue')
 const AccountDetail = () => import('../views/AccountDetail.vue')
 const SignLogs = () => import('../views/SignLogs.vue')
+const WeChatNotificationDetail = () => import('../views/WeChatNotificationDetail.vue')
 const Statistics = () => import('../views/Statistics.vue')
 const Platforms = () => import('../views/Platforms.vue')
 const Settings = () => import('../views/Settings.vue')
@@ -41,6 +42,12 @@ const router = createRouter({
       name: 'sign-logs',
       component: SignLogs,
       meta: { requiresAuth: true }
+    },
+    {
+      path: '/notify/wechat/details/:id',
+      name: 'wechat-notification-detail',
+      component: WeChatNotificationDetail,
+      meta: { requiresAuth: true, standalone: true }
     },
     {
       path: '/statistics',

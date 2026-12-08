@@ -2,13 +2,15 @@
 推送渠道管理 API
 """
 import json
+import re
 import time
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import NotifyChannel, AccountNotify, User, AuditAction, Setting
+from app.models.notify import WeChatNotificationDetail
 from app.schemas import (
     NotifyChannelCreate, NotifyChannelUpdate, NotifyChannelResponse,
     AccountNotifyResponse, AccountNotifyUpdate,
@@ -23,6 +25,7 @@ from app.services.notify.providers import (
     get_provider, provider_ready, valid_email, valid_openid,
 )
 from app.services.notify.wechat_binding import get_binding
+from app.services.notify.wechat_mp import WeChatMPNotify
 
 router = APIRouter(prefix="/notify", tags=["推送管理"])
 router.include_router(binding_router)
@@ -295,6 +298,16 @@ def delete_channel(
     return ApiResponse(success=True, message="渠道删除成功")
 
 
+@router.get("/wechat/details/{detail_id}", response_model=ApiResponse)
+def get_wechat_detail(detail_id: str, response: Response, db: Session = Depends(get_db)):
+    """微信链接只导航到页面；详情接口仍走面板的登录鉴权。"""
+    detail = db.get(WeChatNotificationDetail, detail_id) if re.fullmatch(r"[0-9a-f]{32}", detail_id) else None
+    if detail is None or detail.expires_at <= int(time.time()):
+        raise HTTPException(404, "通知详情不存在或已过期")
+    response.headers["Cache-Control"] = "no-store"
+    return ApiResponse(success=True, data=json.loads(detail.payload))
+
+
 @router.post("/channels/{channel_id}/test", response_model=ApiResponse)
 def test_channel(channel_id: int, db: Session = Depends(get_db)):
     """测试推送渠道"""
@@ -306,7 +319,7 @@ def test_channel(channel_id: int, db: Session = Depends(get_db)):
     try:
         config = json.loads(channel.config)
         notifier = create_channel_notifier(db, channel.type, config)
-        success = notifier.test()
+        success = notifier.test(db) if isinstance(notifier, WeChatMPNotify) else notifier.test()
 
         if success:
             return ApiResponse(success=True, message="测试消息发送成功")

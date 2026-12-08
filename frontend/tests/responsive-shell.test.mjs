@@ -138,7 +138,7 @@ test('the upgrade icon is always present and only highlights a newer version', a
   const media = Object.assign(new EventTarget(), { matches: true })
   const systemTheme = new EventTarget()
   stubGlobal(t, 'window', { matchMedia: query => query.includes('max-width') ? media : systemTheme })
-  const route = reactive({ path: '/', fullPath: '/' })
+  const route = reactive({ path: '/', fullPath: '/', meta: {} })
   const version = reactive({ hasNewVersion: false, latestTag: 'v1.2.0' })
   let focused = 0
   const App = loadComponent('App.vue', {
@@ -598,11 +598,14 @@ test('sender tabs keep independent drafts and only submit the current form', asy
   assert.equal(find(root, node => node.tag === 'a').props.href, 'https://mp.weixin.qq.com/debug/cgi-bin/sandbox?t=sandbox%2Flogin')
   assert.equal(find(root, node => node.props.id === 'notify-callback-url').props.value, '/api/v1/notify/wechat/callback')
   emitInHost(input('app_id'), 'onUpdate:value', 'wx_fixture')
+  assert.equal(input('detail_origin').props.type, 'url')
+  emitInHost(input('detail_origin'), 'onUpdate:value', 'https://panel.example')
   await select('qq_email')
   assert.equal(input('smtp_host').props.value, 'smtp.example.test')
   assert.equal(input('auth_code').props.value, 'fixture-only')
   await select('wechat_mp_managed')
   assert.equal(input('app_id').props.value, 'wx_fixture')
+  assert.equal(input('detail_origin').props.value, 'https://panel.example')
   await select('qq_email')
   const form = find(root, node => node.tag === 'form')
   const saveButton = findText(root, 'button', '保存')
@@ -611,4 +614,41 @@ test('sender tabs keep independent drafts and only submit the current form', asy
   await form.props.onSubmit({ preventDefault() {} })
   assert.deepEqual(calls, [['qq_email', { smtp_host: 'smtp.example.test', auth_code: 'fixture-only' }]])
   assert.equal(closes.length, 1)
+})
+
+test('WeChat details show the selected run, render messages as text, and put failures first', async t => {
+  const route = reactive({ params: { id: 'summary' } })
+  const calls = []
+  const upstreamText = '<img src=x onerror=bad()>：连接超时'
+  const Detail = loadComponent('views/WeChatNotificationDetail.vue', {
+    'vue-router': { useRoute: () => route },
+    '../api': { notifyApi: { getWeChatDetail: async id => {
+      calls.push(id)
+      if (id !== 'summary') return { success: false, message: '通知详情不存在或已过期' }
+      return { success: true, data: {
+        title: '定时签到汇总', sent_at: '2026-12-08T08:00:00', content: '',
+        summary: { total: 2, success: 1, already_signed: 0, failed: 1, reward: '$1.00' },
+        accounts: [
+          { name: '已完成的账号', status: 'success', message: '获得 $1.00' },
+          { name: '失败的账号', status: 'failed', message: upstreamText },
+        ],
+      } }
+    } } },
+    '../utils/apiError': { apiError: error => error.message },
+  })
+  const root = mount(t, Detail, {}, app => app.component('RouterLink', passthrough('a')))
+  assert.ok(find(root, node => node.props.role === 'status'))
+  await nextTick()
+  await nextTick()
+  assert.equal(find(root, node => node.tag === 'h1').text, '定时签到汇总')
+  assert.equal(find(root, node => node.tag === 'time').text, '2026-12-08 08:00:00')
+  assert.equal(find(root, node => node.tag === 'li').children[0].children[0].text, '失败的账号')
+  assert.ok(find(root, node => node.tag === 'p' && node.text === upstreamText))
+  assert.equal(find(root, node => node.tag === 'img' || node.props.innerHTML), undefined)
+  route.params.id = 'expired'
+  await nextTick()
+  await nextTick()
+  assert.deepEqual(calls, ['summary', 'expired'])
+  assert.equal(find(root, node => node.props.role === 'alert').text, '通知详情不存在或已过期')
+  assert.equal(find(root, node => node.tag === 'article'), undefined)
 })

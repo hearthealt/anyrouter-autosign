@@ -253,6 +253,14 @@ export interface WeChatBinding {
 
 export type WeChatBindingStatus = { status: 'pending' | 'expired' } | { status: 'bound'; openid: string }
 
+export interface WeChatNotificationDetail {
+  title: string
+  sent_at: string
+  summary: { total: number; success: number; already_signed: number; failed: number; reward: string } | null
+  accounts: { name: string; status: 'success' | 'already_signed' | 'failed'; message: string }[]
+  content: string
+}
+
 export interface NotifyChannel {
   id: number
   type: NotifyChannelType

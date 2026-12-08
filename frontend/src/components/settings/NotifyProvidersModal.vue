@@ -21,10 +21,10 @@
           <UiInput
             :id="`notify-provider-${field.key}`"
             v-model:value="draft.values[field.key]"
-            :type="field.secret ? 'password' : field.key === 'smtp_from' ? 'email' : 'text'"
+            :type="field.secret ? 'password' : field.key === 'smtp_from' ? 'email' : field.key === 'detail_origin' ? 'url' : 'text'"
             :inputmode="field.key === 'smtp_port' ? 'numeric' : undefined"
             :maxlength="field.key === 'smtp_port' ? 5 : undefined"
-            :placeholder="draft.cleared.has(field.key) ? '保存后清除' : current?.secrets[field.key] ? '已设置，留空保留' : undefined"
+            :placeholder="draft.cleared.has(field.key) ? '保存后清除' : current?.secrets[field.key] ? '已设置，留空保留' : field.key === 'detail_origin' ? 'https://你的面板域名' : undefined"
             :disabled="busy"
             :aria-label="field.label"
             autocomplete="off"
@@ -96,6 +96,7 @@ const providerFields: Record<NotifyProviderType, Field[]> = {
     { key: 'app_id', label: 'AppID' },
     { key: 'app_secret', label: 'AppSecret', secret: true },
     { key: 'template_id', label: '模板消息 ID' },
+    { key: 'detail_origin', label: '详情页公网地址（可选）' },
     { key: 'qr_url', label: '同一公众号的固定二维码图片地址（可选）' },
     { key: 'callback_token', label: '回调 Token（扫码绑定）', secret: true, clearable: true },
     { key: 'encoding_aes_key', label: 'EncodingAESKey（加密回调）', secret: true, clearable: true },

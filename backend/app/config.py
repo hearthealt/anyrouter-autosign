@@ -109,6 +109,7 @@ class Settings(BaseSettings):
     wechat_mp_app_id: str = ""
     wechat_mp_app_secret: str = ""
     wechat_mp_template_id: str = ""
+    wechat_mp_detail_origin: str = ""
     wechat_mp_qr_url: str = ""
     wechat_mp_callback_token: str = ""
     wechat_mp_encoding_aes_key: str = ""
