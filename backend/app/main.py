@@ -32,6 +32,7 @@ from app.api import (
 from app.api.deps import get_current_user
 from app.api.notify_providers import router as notify_providers_router
 from app.api.notify_wechat import callback_router as wechat_callback_router
+from app.api.notify_wechat_view import router as wechat_view_router
 from app.database import init_db
 from app.services.scheduler import init_scheduler, shutdown_scheduler
 
@@ -82,6 +83,8 @@ app.add_middleware(
 # 注册路由
 # 认证路由（无需认证）
 app.include_router(auth_router, prefix="/api/v1")
+# 通知链接只读取它对应的快照，不使用面板会话。
+app.include_router(wechat_view_router, prefix="/api/v1")
 
 # 需要认证的路由
 app.include_router(accounts_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])

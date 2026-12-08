@@ -6,7 +6,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.padding import PKCS7
@@ -14,21 +14,23 @@ from fastapi import HTTPException, Request, Response
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from app.api.backup import export_backup
 from app.api.deps import get_current_user
 from app.api.notify import create_channel, get_channels, get_wechat_detail, test_channel as send_test, update_channel
 from app.api.notify_providers import list_providers, reset_provider, update_provider
 from app.api.notify_wechat import binding_status, create_binding, receive_callback, verify_callback
+from app.api.notify_wechat_view import view_wechat_notice
 from app.config import settings
-from app.database import Base
+from app.database import Base, get_db
 from app.main import app
 from app.models import AccountNotify, NotifyChannel, Setting
 from app.models.notify import WeChatBinding, WeChatNotificationDetail
 from app.schemas import NotifyChannelCreate, NotifyChannelUpdate
 from app.services.notify.providers import ENV_FIELDS, MANAGED_EMAIL, WECHAT_MP, create_channel_notifier
 from app.services.notify.wechat_api import WeChatAPIError, create_qr_url
-from app.services.notify.wechat_detail import WeChatNotice, WeChatSignSummary
+from app.services.notify.wechat_detail import DETAIL_LINK_TTL_SECONDS, WeChatNotice, WeChatSignSummary, load_shared_detail
 from app.services.notify.wechat_mp import WeChatMPNotify
 from app.services.scheduler import send_global_notification, send_health_alert_for_account, send_sign_summary_notification
 
@@ -46,6 +48,24 @@ def request(params=None, body=b""):
         "type": "http", "method": "POST" if body else "GET", "headers": [],
         "query_string": urlencode(params or {}).encode(),
     }, receive)
+
+
+async def anonymous_get(path):
+    messages = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    await app({
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+        "scheme": "https", "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+        "headers": [(b"host", b"panel.example")], "server": ("panel.example", 443),
+    }, receive, send)
+    start = messages[0]
+    return start["status"], dict(start["headers"]), messages[1]["body"].decode()
 
 
 def signed_query(*parts):
@@ -71,7 +91,7 @@ def encrypt(text, key, app_id):
 
 class NotifyProviderTests(unittest.TestCase):
     def setUp(self):
-        engine = create_engine("sqlite://")
+        engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
         self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)
         self.db = Session(engine, autoflush=False)
@@ -286,8 +306,10 @@ class NotifyProviderTests(unittest.TestCase):
         ])
         self.db.commit()
         failures = [{"username": f"private_account_{i}", "message": "异常原因：" + "很长的错误消息" * 30} for i in range(12)]
+        failures[-1]["message"] = "请求超时；Authorization: Bearer fake-upstream-secret"
         results = [
-            {"username": "account_success", "message": "获得 $1.00", "success": True, "already_signed": False},
+            {"username": "account_success", "message": "获得 $1.00", "success": True, "already_signed": False,
+             "reward_quota": 500000, "reward_display": "$1.00"},
             {"username": "account_already", "message": "今日已签到", "success": True, "already_signed": True},
             *[{**item, "success": False, "already_signed": False} for item in failures],
         ]
@@ -297,26 +319,30 @@ class NotifyProviderTests(unittest.TestCase):
             self.assertEqual({payload["touser"] for payload in payloads}, {"openid_1", "openid_2"})
             first, second = payloads
             self.assertEqual(first["url"], second["url"])
-            self.assertRegex(first["url"], r"^https://panel\.example/notify/wechat/details/[0-9a-f]{32}$")
+            self.assertRegex(first["url"], r"^https://panel\.example/api/v1/notify/wechat/view/[A-Za-z0-9_-]{32}$")
             values = {key: field["value"] for key, field in first["data"].items()}
             self.assertEqual(set(values), {"keyword1", "keyword2", "keyword3", "keyword4"})
             self.assertEqual(values["keyword1"], "完成 2/14 · 失败 12")
             self.assertEqual(values["keyword2"], "AnyRouter")
-            self.assertEqual(values["keyword4"], "奖励 $1.00 · 查看原因")
+            self.assertEqual(values["keyword4"], "奖励 $1.00")
             self.assertTrue(all(len(value) <= 20 for value in values.values()))
             self.assertNotIn("private_account", json.dumps(first))
             self.assertNotIn("openid_1", first["url"])
             self.assertEqual(self.db.query(WeChatNotificationDetail).count(), 1)
 
-            identifier = first["url"].rsplit("/", 1)[1]
-            headers = Response()
-            snapshot = get_wechat_detail(identifier, headers, self.db).data
-            self.assertEqual(headers.headers["cache-control"], "no-store")
+            token = first["url"].rsplit("/", 1)[1]
+            stored = self.db.query(WeChatNotificationDetail).one()
+            self.assertNotEqual(stored.id, token)
+            self.assertNotIn(token, stored.payload)
+            snapshot = load_shared_detail(self.db, token)
             self.assertEqual(snapshot["summary"]["failed"], 12)
             self.assertEqual(snapshot["summary"]["reward"], "$1.00")
             self.assertEqual([item["status"] for item in snapshot["accounts"][:2]], ["success", "already_signed"])
-            self.assertEqual(snapshot["accounts"][-1], {"name": "private_account_11", "status": "failed", "message": failures[-1]["message"]})
-            self.assertNotIn("openid_", json.dumps(snapshot))
+            self.assertEqual(snapshot["accounts"][0], {"name": "账号 01", "status": "success", "message": "+$1.00"})
+            self.assertEqual(snapshot["accounts"][-1], {"name": "账号 14", "status": "failed", "message": "上游请求超时。"})
+            self.assertEqual(snapshot["accounts"][2]["message"], "")
+            for private in ("openid_", "private_account_", "fake-upstream-secret", "很长的错误消息"):
+                self.assertNotIn(private, stored.payload)
             self.assertEqual(snapshot["sent_at"][:16].replace("T", " "), values["keyword3"])
 
             send_sign_summary_notification(self.db, "定时签到重试汇总", 1, 1, 0, 0, 500000, [], account_results=results[:1])
@@ -325,13 +351,13 @@ class NotifyProviderTests(unittest.TestCase):
             self.assertEqual(retry["data"]["keyword1"]["value"], "完成 1/1")
             self.assertEqual(retry["data"]["keyword4"]["value"], "奖励 $1.00")
             self.assertEqual(self.db.query(WeChatNotificationDetail).count(), 2)
-            self.assertEqual(get_wechat_detail(identifier, Response(), self.db).data, snapshot)
+            self.assertEqual(load_shared_detail(self.db, token), snapshot)
 
     def test_wechat_sign_preview_shows_no_new_reward_and_distinguishes_all_already_signed(self):
         for already_signed, reward, expected in ((0, "$0.0000", "完成 5/5"), (5, "$0.00", "全部已签到")):
             with self.subTest(already_signed=already_signed):
                 summary = WeChatSignSummary(5, 5 - already_signed, already_signed, 0, reward)
-                data = WeChatMPNotify._build_template_data(WeChatNotice("签到", "", summary=summary), "")
+                data = WeChatMPNotify._build_template_data(WeChatNotice("签到", summary=summary), "")
                 self.assertEqual(data["keyword1"]["value"], expected)
                 self.assertEqual(data["keyword4"]["value"], "无新增奖励")
 
@@ -341,14 +367,14 @@ class NotifyProviderTests(unittest.TestCase):
             (WeChatSignSummary(12345, 2000, 345, 10000, reward), "完2345/12345 败10000"),
             (WeChatSignSummary(9123456, 1234567, 0, 7888889, reward), "失败 7888889"),
         ):
-            for url, hint in (("", "奖励见签到日志"), ("https://panel.example/detail", "奖励见详情 · 查看原因")):
+            for url, hint in (("", "奖励见签到日志"), ("https://panel.example/detail", "奖励见详情")):
                 with self.subTest(total=summary.total, has_detail=bool(url)):
-                    data = WeChatMPNotify._build_template_data(WeChatNotice("签到", "", summary=summary), url)
+                    data = WeChatMPNotify._build_template_data(WeChatNotice("签到", summary=summary), url)
                     self.assertEqual(data["keyword1"]["value"], expected)
                     self.assertEqual(data["keyword4"]["value"], hint)
                     self.assertTrue(all(len(field["value"]) <= 20 for field in data.values()))
 
-    def test_wechat_health_preview_keeps_account_and_error_in_detail_only(self):
+    def test_wechat_health_preview_and_shared_detail_do_not_include_account_or_error(self):
         channel = self.add_channel(WECHAT_MP, {"openid": "openid_manual"})
         account = SimpleNamespace(id=42, username="private_account", health_message="private_error")
         self.db.add(AccountNotify(account_id=account.id, channel_id=channel.id, is_enabled=True))
@@ -365,10 +391,11 @@ class NotifyProviderTests(unittest.TestCase):
             linked = send.call_args.args[2]
             self.assertEqual(linked["data"]["keyword1"]["value"], "凭证异常")
             self.assertEqual(linked["data"]["keyword4"]["value"], "查看原因")
-            detail = get_wechat_detail(linked["url"].rsplit("/", 1)[1], Response(), self.db).data
+            detail = load_shared_detail(self.db, linked["url"].rsplit("/", 1)[1])
+            self.assertEqual(detail["title"], "账号凭证异常")
+            self.assertEqual(detail["content"], "请检查账号凭证后重试。")
             for value in (account.username, account.health_message):
-                self.assertNotIn(value, json.dumps([text_only, linked]))
-                self.assertIn(value, detail["content"])
+                self.assertNotIn(value, json.dumps([text_only, linked, detail]))
 
     def test_wechat_channel_test_can_open_a_detail_and_expired_snapshots_are_unavailable(self):
         channel = self.add_channel(WECHAT_MP, {"openid": "openid_manual"})
@@ -380,25 +407,71 @@ class NotifyProviderTests(unittest.TestCase):
             self.assertEqual(text_only["data"]["keyword4"]["value"], "奖励 $0.65")
             self.assertEqual(self.db.query(WeChatNotificationDetail).count(), 0)
             settings.wechat_mp_detail_origin = "https://panel.example"
+            before = int(time.time())
             self.assertTrue(send_test(channel.id, self.db).success)
             payload = send.call_args.args[2]
             self.assertEqual(payload["data"]["keyword1"]["value"], "测试 · 完成 4/5 · 失败 1")
-            self.assertEqual(payload["data"]["keyword4"]["value"], "奖励 $0.65 · 查看原因")
-            identifier = payload["url"].rsplit("/", 1)[1]
-            detail = get_wechat_detail(identifier, Response(), self.db).data
+            self.assertEqual(payload["data"]["keyword4"]["value"], "奖励 $0.65")
+            token = payload["url"].rsplit("/", 1)[1]
+            detail = load_shared_detail(self.db, token)
             self.assertEqual(detail["title"], "签到推送测试（示例）")
             self.assertEqual(detail["summary"], {"total": 5, "success": 3, "already_signed": 1, "failed": 1, "reward": "$0.65"})
             self.assertEqual([item["name"] for item in detail["accounts"]], [f"演示账号 {i:02d}" for i in range(1, 6)])
             self.assertEqual([item["status"] for item in detail["accounts"]], ["success", "success", "already_signed", "failed", "success"])
             self.assertEqual([item["message"] for item in detail["accounts"] if item["status"] == "success"], ["+$0.20", "+$0.30", "+$0.15"])
             self.assertIn("模拟失败", detail["accounts"][3]["message"])
-            self.db.get(WeChatNotificationDetail, identifier).expires_at = 0
+            stored = self.db.query(WeChatNotificationDetail).one()
+            self.assertGreaterEqual(stored.expires_at, before + DETAIL_LINK_TTL_SECONDS)
+            self.assertLessEqual(stored.expires_at, int(time.time()) + DETAIL_LINK_TTL_SECONDS)
+            record_id = stored.id
+            stored.expires_at = 0
             self.db.commit()
-            with self.assertRaises(HTTPException) as failure:
-                get_wechat_detail(identifier, Response(), self.db)
-            self.assertEqual(failure.exception.status_code, 404)
+            expired = view_wechat_notice(token, self.db)
+            self.assertEqual(expired.status_code, 404)
+            self.assertEqual(expired.headers["cache-control"], "no-store")
+            self.assertIn("通知链接不存在或已过期", expired.body.decode())
+            self.assertNotIn("演示账号", expired.body.decode())
             self.assertTrue(send_test(channel.id, self.db).success)
-            self.assertIsNone(self.db.get(WeChatNotificationDetail, identifier))
+            self.assertIsNone(self.db.get(WeChatNotificationDetail, record_id))
+
+    def test_new_link_opens_standalone_html_without_an_admin_session(self):
+        notice = WeChatNotice(
+            "签到 & 汇总 <示例>", summary=WeChatSignSummary(2, 1, 0, 1, "$1.00"),
+            account_results=[
+                {"username": "actual-account-1", "success": True, "already_signed": False},
+                {"username": "actual-account-2", "success": False, "already_signed": False,
+                 "message": "连接失败：fixture-raw-upstream-error"},
+            ],
+        )
+        path = urlsplit(notice.detail_url(self.db, "https://panel.example")).path
+        legacy_id = "f" * 32
+        legacy = {"title": "旧通知", "content": "仅面板可见"}
+        self.db.add(WeChatNotificationDetail(
+            id=legacy_id, payload=json.dumps(legacy), expires_at=int(time.time()) + 3600,
+        ))
+        self.db.commit()
+
+        with patch.dict(app.dependency_overrides, {get_db: lambda: self.db}):
+            status, headers, body = asyncio.run(anonymous_get(path))
+            self.assertEqual(status, 200)
+            self.assertTrue(headers[b"content-type"].startswith(b"text/html"))
+            self.assertEqual(headers[b"cache-control"], b"no-store")
+            self.assertEqual(headers[b"referrer-policy"], b"no-referrer")
+            self.assertEqual(headers[b"x-robots-tag"], b"noindex, nofollow")
+            self.assertNotIn(b"set-cookie", headers)
+            self.assertIn("签到 &amp; 汇总 &lt;示例&gt;", body)
+            self.assertIn("无法连接上游服务", body)
+            self.assertLess(body.index("账号 02"), body.index("账号 01"))
+            for text in ("actual-account-", "fixture-raw-upstream-error", "href=", "<script", "/login"):
+                self.assertNotIn(text, body)
+
+            prefix, token = path.rsplit("/", 1)
+            changed_token = token[:-1] + ("a" if token[-1] != "a" else "b")
+            for invalid in ("too-short", changed_token, legacy_id):
+                self.assertEqual(asyncio.run(anonymous_get(f"{prefix}/{invalid}"))[0], 404)
+            for protected in (f"/api/v1/notify/wechat/details/{legacy_id}", "/api/v1/notify/channels"):
+                self.assertIn(asyncio.run(anonymous_get(protected))[0], (401, 403))
+        self.assertEqual(get_wechat_detail(legacy_id, Response(), self.db).data, legacy)
 
     def test_wechat_still_sends_a_preview_if_detail_storage_fails(self):
         settings.wechat_mp_detail_origin = "https://panel.example"
@@ -413,13 +486,15 @@ class NotifyProviderTests(unittest.TestCase):
         self.assertNotIn("url", payload)
         self.assertEqual(payload["data"]["keyword4"]["value"], "奖励 $0.65")
 
-    def test_only_signed_callback_is_public(self):
+    def test_only_signed_callback_and_token_scoped_view_are_public(self):
         routes = [route for route in app.routes if route.path.startswith((
             "/api/v1/notify/wechat", "/api/v1/settings/notify-providers",
         ))]
-        self.assertEqual(len(routes), 8)
+        self.assertEqual(len(routes), 9)
         self.assertIn("/api/v1/notify/wechat/details/{detail_id}", {route.path for route in routes})
         self.assertEqual(sum(route.path.endswith("/callback") for route in routes), 2)
+        self.assertEqual({frozenset(route.methods) for route in routes if route.path.endswith("/view/{token}")},
+                         {frozenset({"GET"})})
         for route in routes:
             calls = [dependency.call for dependency in route.dependant.dependencies]
-            self.assertEqual(get_current_user in calls, not route.path.endswith("/callback"))
+            self.assertEqual(get_current_user in calls, not route.path.endswith(("/callback", "/view/{token}")))

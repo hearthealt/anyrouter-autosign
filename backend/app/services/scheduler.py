@@ -103,7 +103,7 @@ def send_global_notification(
             notifier = create_channel_notifier(db, channel.type, config)
             if isinstance(notifier, WeChatMPNotify):
                 if wechat_notice is None:
-                    wechat_notice = WeChatNotice(title, content)
+                    wechat_notice = WeChatNotice(title)
                 result = notifier.send_notice(wechat_notice, db)
             else:
                 result = notifier.send(title, content, _global_channel_config(channel.type, config))
@@ -167,7 +167,7 @@ def send_sign_summary_notification(
         reward=format_reward_totals(reward_totals) if reward_totals else format_quota(reward_quota),
     )
     content = build_sign_summary_content(summary, failed_items, sent_at)
-    notice = WeChatNotice(title, content, sent_at=sent_at, summary=summary, account_results=account_results)
+    notice = WeChatNotice(title, sent_at=sent_at, summary=summary, account_results=account_results)
     send_global_notification(db, title, content, channel_ids, wechat_notice=notice)
 
 
@@ -698,7 +698,7 @@ def send_health_alert_for_account(db, account):
         content = f"账号 {account.username} 凭证异常: {account.health_message or '未知错误'}\n请及时更新 Session Cookie。"
 
         account_notify_map = {n.channel_id: n for n in account_notifies}
-        wechat_notice = WeChatNotice(title, content, kind="health")
+        wechat_notice = WeChatNotice(title, kind="health")
 
         for channel in channels:
             try:

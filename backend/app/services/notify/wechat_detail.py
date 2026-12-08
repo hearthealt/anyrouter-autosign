@@ -1,14 +1,15 @@
-"""Short WeChat previews can link to authenticated notification snapshots."""
+"""Short WeChat previews can link to an expiring read-only snapshot."""
 import json
 import logging
 import re
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from hashlib import sha256
 from ipaddress import ip_address
+from secrets import token_urlsafe
 from typing import Literal
 from urllib.parse import urlsplit
-from uuid import uuid4
 
 from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
@@ -17,9 +18,11 @@ from sqlalchemy.orm import Session
 from app.models.notify import WeChatNotificationDetail
 
 logger = logging.getLogger(__name__)
-DETAIL_PATH = "/notify/wechat/details/"
-DETAIL_RETENTION_SECONDS = 30 * 24 * 60 * 60
+DETAIL_VIEW_PATH = "/notify/wechat/view"
+DETAIL_LINK_TTL_SECONDS = 7 * 24 * 60 * 60
+DETAIL_LINK_TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
 DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+REWARD_AMOUNT = re.compile(r"[$¥￥]?[0-9]{1,12}(?:,[0-9]{3})*(?:\.[0-9]{1,4})?")
 
 
 def normalize_detail_origin(value: str) -> str:
@@ -49,6 +52,33 @@ def normalize_detail_origin(value: str) -> str:
     return f"https://{authority}" if port in (None, 443) else f"https://{authority}:{port}"
 
 
+def _shared_record_id(token: str) -> str:
+    # The prefix separates shared rows from the 32-hex IDs of old, login-only links.
+    # Store a digest in the existing column, not the bearer token from the URL.
+    return "s" + sha256(token.encode("ascii")).hexdigest()[:31]
+
+
+def load_shared_detail(db: Session, token: str) -> dict | None:
+    if not DETAIL_LINK_TOKEN.fullmatch(token):
+        return None
+    detail = db.get(WeChatNotificationDetail, _shared_record_id(token))
+    if detail is None or detail.expires_at <= int(time.time()):
+        return None
+    return json.loads(detail.payload)
+
+
+def _failure_hint(message: str) -> str:
+    text = message.casefold()
+    for terms, hint in (
+        (("超时", "timeout", "timed out"), "上游请求超时。"),
+        (("凭证", "未登录", "登录失效", "unauthorized"), "账号凭证异常。"),
+        (("连接失败", "connection refused", "failed to connect"), "无法连接上游服务。"),
+    ):
+        if any(term in text for term in terms):
+            return hint
+    return ""
+
+
 @dataclass(frozen=True)
 class WeChatSignSummary:
     total: int
@@ -61,47 +91,59 @@ class WeChatSignSummary:
 @dataclass
 class WeChatNotice:
     title: str
-    content: str
     sent_at: datetime = field(default_factory=datetime.now)
     summary: WeChatSignSummary | None = None
     account_results: list[dict] = field(default_factory=list)
     kind: Literal["generic", "health", "test"] = "generic"
-    _detail_id: str | None = field(init=False, default=None)
+    _detail_token: str | None = field(init=False, default=None, repr=False)
 
-    def _detail_payload(self) -> dict:
+    def _shared_payload(self) -> dict:
+        # Only save the fields intended for recipients. Raw account names and upstream
+        # messages stay in the panel and are never included in the share snapshot.
         accounts = []
-        for result in self.account_results:
+        account_label = "演示账号" if self.kind == "test" else "账号"
+        for index, result in enumerate(self.account_results, 1):
             status = "already_signed" if result["already_signed"] else "success" if result["success"] else "failed"
+            message = ""
+            if status == "failed":
+                message = _failure_hint(result.get("message") or "")
+                if message and self.kind == "test":
+                    message = f"模拟失败：{message}"
+            elif status == "success":
+                amount = result.get("reward_display") or ""
+                if result.get("reward_quota", 0) > 0 and len(amount) <= 20 and REWARD_AMOUNT.fullmatch(amount):
+                    message = f"+{amount}"
             accounts.append({
-                "name": result["username"],
+                "name": f"{account_label} {index:02d}",
                 "status": status,
-                "message": result["message"],
+                "message": message,
             })
+        health = self.kind == "health"
         return {
-            "title": self.title,
+            "title": "账号凭证异常" if health else self.title,
             "sent_at": self.sent_at.isoformat(timespec="seconds"),
             "summary": asdict(self.summary) if self.summary else None,
             "accounts": accounts,
-            "content": self.content if self.summary is None else "",
+            "content": "请检查账号凭证后重试。" if health else "",
         }
 
     def detail_url(self, db: Session, origin: str) -> str:
-        if not origin:
+        if not origin or (self.summary is None and self.kind != "health"):
             return ""
-        if self._detail_id is None:
-            identifier = uuid4().hex
+        if self._detail_token is None:
+            token = token_urlsafe(24)
             now = int(time.time())
             try:
                 db.execute(delete(WeChatNotificationDetail).where(WeChatNotificationDetail.expires_at <= now))
                 db.add(WeChatNotificationDetail(
-                    id=identifier,
-                    payload=json.dumps(self._detail_payload(), ensure_ascii=False),
-                    expires_at=now + DETAIL_RETENTION_SECONDS,
+                    id=_shared_record_id(token),
+                    payload=json.dumps(self._shared_payload(), ensure_ascii=False),
+                    expires_at=now + DETAIL_LINK_TTL_SECONDS,
                 ))
                 db.commit()
             except SQLAlchemyError:
                 db.rollback()
                 logger.warning("保存微信公众号通知详情失败，本次只发送摘要")
                 return ""
-            self._detail_id = identifier
-        return f"{origin}{DETAIL_PATH}{self._detail_id}"
+            self._detail_token = token
+        return f"{origin}/api/v1{DETAIL_VIEW_PATH}/{self._detail_token}"

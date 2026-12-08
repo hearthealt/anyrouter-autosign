@@ -10,7 +10,7 @@ from .wechat_api import WeChatAPIError, call_wechat
 from .wechat_detail import WeChatNotice, WeChatSignSummary
 
 logger = logging.getLogger(__name__)
-# 为现有四字段模板保留短预览；长文本只在登录后的网页显示。
+# 为现有四字段模板保留短预览；签到明细在通知专页显示。
 KEYWORD_LIMIT = 20
 
 
@@ -41,10 +41,9 @@ def _sign_result_keyword(summary: WeChatSignSummary, *, is_test: bool) -> str:
 def _sign_summary_keyword(summary: WeChatSignSummary, detail_url: str) -> str:
     reward = " ".join(summary.reward.split())
     info = "无新增奖励" if not reward or re.fullmatch(r"[$¥￥]?0(?:\.0+)?", reward) else f"奖励 {reward}"
-    hint = " · 查看原因" if detail_url and summary.failed else ""
-    if len(info) + len(hint) > KEYWORD_LIMIT:
-        info = "奖励见详情" if detail_url else "奖励见签到日志"
-    return info + hint
+    if len(info) > KEYWORD_LIMIT:
+        return "奖励见详情" if detail_url else "奖励见签到日志"
+    return info
 
 
 @NotifyFactory.register("wechat_mp")
@@ -92,27 +91,28 @@ class WeChatMPNotify(NotifyBase):
         return True
 
     def send(self, title: str, content: str, account_config: dict[str, Any] | None = None) -> bool:
-        return self.send_notice(WeChatNotice(title, content), openid=(account_config or {}).get("openid"))
+        return self.send_notice(WeChatNotice(title), openid=(account_config or {}).get("openid"))
 
     def test(self, db: Session | None = None) -> bool:
         rows = [
-            (True, False, "+$0.20"),
-            (True, False, "+$0.30"),
-            (True, True, ""),
-            (False, False, "模拟失败：上游请求超时。"),
-            (True, False, "+$0.15"),
+            (True, False, 0.20, ""),
+            (True, False, 0.30, ""),
+            (True, True, 0, ""),
+            (False, False, 0, "上游请求超时。"),
+            (True, False, 0.15, ""),
         ]
         notice = WeChatNotice(
-            "签到推送测试（示例）", "", kind="test",
+            "签到推送测试（示例）", kind="test",
             summary=WeChatSignSummary(total=len(rows), success=3, already_signed=1, failed=1, reward="$0.65"),
             account_results=[
                 {
-                    "username": f"演示账号 {i:02d}",
                     "success": success,
                     "already_signed": already_signed,
+                    "reward_quota": reward,
+                    "reward_display": f"${reward:.2f}" if reward else "",
                     "message": message,
                 }
-                for i, (success, already_signed, message) in enumerate(rows, 1)
+                for success, already_signed, reward, message in rows
             ],
         )
         return self.send_notice(notice, db)
