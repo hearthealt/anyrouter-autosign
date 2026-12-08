@@ -21,7 +21,7 @@ from app.services import (
 from app.services.signing import execute_sign_batch
 from app.services.events import publish_event
 from app.services.newapi_credentials import AUTH_CODE_UPSTREAM_CHALLENGE
-from app.services.notify import NotifyFactory
+from app.services.notify.providers import MANAGED_TYPES, create_channel_notifier
 from app.utils import add_reward_total, format_quota, format_reward_totals, get_account_platform_config
 
 logger = logging.getLogger(__name__)
@@ -96,7 +96,7 @@ def send_global_notification(db, title: str, content: str, channel_ids: list[int
     for channel in channels:
         try:
             config = json.loads(channel.config)
-            notifier = NotifyFactory.create(channel.type, config)
+            notifier = create_channel_notifier(db, channel.type, config)
             result = notifier.send(title, content, _global_channel_config(channel.type, config))
             if result:
                 logger.info(f"全局通知发送成功: {channel.name}")
@@ -697,13 +697,15 @@ def send_health_alert_for_account(db, account):
             try:
                 config = json.loads(channel.config)
                 account_notify = account_notify_map.get(channel.id)
-                account_config = json.loads(account_notify.notify_config) if account_notify and account_notify.notify_config else {}
+                account_config = {}
+                if channel.type not in MANAGED_TYPES and account_notify and account_notify.notify_config:
+                    account_config = json.loads(account_notify.notify_config)
                 merged_config = {
                     **_global_channel_config(channel.type, config),
                     **account_config
                 }
 
-                notifier = NotifyFactory.create(channel.type, config)
+                notifier = create_channel_notifier(db, channel.type, config)
                 result = notifier.send(title, content, merged_config)
                 if result:
                     logger.info(f"健康告警发送成功: {channel.name} -> {account.username}")

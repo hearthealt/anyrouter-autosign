@@ -8,8 +8,8 @@ from pydantic import BaseModel
 
 class NotifyChannelCreate(BaseModel):
     """创建推送渠道请求"""
-    type: str  # pushplus, wechat_mp, wechat_work, dingtalk, feishu, email
-    name: str
+    type: str
+    name: str = ""
     config: Dict[str, Any]
     is_enabled: bool = True
 

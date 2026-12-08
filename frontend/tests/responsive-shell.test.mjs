@@ -499,3 +499,116 @@ test('login returns to the requested local page without accepting an external re
   await submit()
   assert.deepEqual(redirects, ['/logs?status=already_signed', '/', '/'])
 })
+
+const senderStatuses = () => ({
+  qq_email: { ready: false, overridden: false, values: { smtp_host: '', smtp_port: '465', smtp_from: '' }, secrets: {} },
+  wechat_mp_managed: {
+    ready: false, overridden: false, values: {}, secrets: {}, callback_path: '/api/v1/notify/wechat/callback',
+  },
+})
+const senderDialog = {
+  props: ['show', 'title', 'ariaLabel'],
+  setup: (props, { slots }) => () => props.show
+    ? h('dialog', { 'aria-label': props.title || props.ariaLabel }, [slots.default?.(), slots.footer?.()])
+    : null,
+}
+
+test('sender configuration shares the first load and returns to the channel draft', async t => {
+  const providers = senderStatuses()
+  let reads = 0, finishLoad
+  const Channels = loadComponent('components/settings/NotifyChannelsTab.vue', {
+    '../../ui': {
+      UiButton: passthrough('button'), UiInput: passthrough('input'), UiSelect: passthrough('select'),
+      UiSwitch: passthrough('switch'), UiLoading: passthrough('div'), UiModal: senderDialog,
+    },
+    '../../api': {
+      notifyApi: { getChannels: async () => ({ data: [] }) },
+      notifyProviderApi: { get: () => { reads++; return new Promise(resolve => { finishLoad = resolve }) } },
+    },
+    '../../utils': { channelTypes: { pushplus: 'PushPlus', qq_email: '邮箱' } },
+    '../../utils/apiError': {},
+    './NotifyProvidersModal.vue': {
+      default: {
+        props: ['initialKind', 'providers'],
+        emits: ['close', 'saved'],
+        setup: (props, { emit }) => () => h('sender-settings', {
+          kind: props.initialKind,
+          onClose: () => emit('close'),
+          onSave: status => emit('saved', props.initialKind, status),
+        }),
+      },
+    },
+  })
+  const root = mount(t, Channels)
+  const channelDialog = () => find(root, node => node.tag === 'dialog')
+  const sender = () => find(root, node => node.tag === 'sender-settings')
+  const opened = findText(root, 'button', '发件配置').props.onClick()
+  assert.equal(reads, 1)
+  finishLoad({ success: true, data: providers })
+  await opened
+  await nextTick()
+  sender().props.onClose()
+  await nextTick()
+  assert.equal(channelDialog(), undefined)
+
+  findText(root, 'button', '添加渠道').props.onClick()
+  await nextTick()
+  emitInHost(find(channelDialog(), node => node.tag === 'select'), 'onUpdate:value', 'qq_email')
+  await nextTick()
+  await findText(channelDialog(), 'button', '发件配置').props.onClick()
+  await nextTick()
+  assert.equal(channelDialog(), undefined)
+  assert.equal(sender().props.kind, 'qq_email')
+  sender().props.onSave({ ...providers.qq_email, ready: true })
+  sender().props.onClose()
+  await nextTick()
+  assert.equal(sender(), undefined)
+  assert.equal(find(channelDialog(), node => node.tag === 'select').props.value, 'qq_email')
+  assert.ok(find(channelDialog(), node => node.props.id === 'managed-qq-recipient'))
+})
+
+test('sender tabs keep independent drafts and only submit the current form', async t => {
+  const providers = senderStatuses()
+  const calls = [], closes = []
+  stubGlobal(t, 'window', {
+    $notify() {}, location: { hostname: 'localhost', protocol: 'http:', port: '3000', origin: 'http://localhost:3000' },
+  })
+  const Sender = loadComponent('components/settings/NotifyProvidersModal.vue', {
+    '../../ui': {
+      UiButton: passthrough('button'), UiInput: passthrough('input'), UiSegment: passthrough('segment'),
+      UiTag: passthrough('tag'), UiModal: senderDialog,
+    },
+    '../../api': { notifyProviderApi: { update: async (type, values) => {
+      calls.push([type, values])
+      return { success: true, data: { ...providers[type], ready: true } }
+    } } },
+    '../../composables/useClipboard': { useClipboard: () => ({ copyUrl() {} }) },
+    '../../utils/apiError': {},
+    '../common/ExternalLink.vue': { default: passthrough('a') },
+  })
+  const root = mount(t, Sender, { providers, initialKind: 'qq_email', onClose: () => closes.push(true) })
+  const input = field => find(root, node => node.props.id === `notify-provider-${field}`)
+  const select = async kind => {
+    emitInHost(find(root, node => node.tag === 'segment'), 'onUpdate:value', kind)
+    await nextTick()
+  }
+  emitInHost(input('smtp_host'), 'onUpdate:value', 'smtp.example.test')
+  emitInHost(input('auth_code'), 'onUpdate:value', 'fixture-only')
+  await select('wechat_mp_managed')
+  assert.equal(find(root, node => node.tag === 'a').props.href, 'https://mp.weixin.qq.com/debug/cgi-bin/sandbox?t=sandbox%2Flogin')
+  assert.equal(find(root, node => node.props.id === 'notify-callback-url').props.value, '/api/v1/notify/wechat/callback')
+  emitInHost(input('app_id'), 'onUpdate:value', 'wx_fixture')
+  await select('qq_email')
+  assert.equal(input('smtp_host').props.value, 'smtp.example.test')
+  assert.equal(input('auth_code').props.value, 'fixture-only')
+  await select('wechat_mp_managed')
+  assert.equal(input('app_id').props.value, 'wx_fixture')
+  await select('qq_email')
+  const form = find(root, node => node.tag === 'form')
+  const saveButton = findText(root, 'button', '保存')
+  assert.equal(saveButton.props.form, form.props.id)
+  assert.equal(saveButton.props['native-type'], 'submit')
+  await form.props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(calls, [['qq_email', { smtp_host: 'smtp.example.test', auth_code: 'fixture-only' }]])
+  assert.equal(closes.length, 1)
+})

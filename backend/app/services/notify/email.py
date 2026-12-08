@@ -2,6 +2,7 @@
 邮箱 SMTP 推送服务
 """
 import smtplib
+import ssl
 import logging
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -17,7 +18,7 @@ class EmailNotify(NotifyBase):
     """邮箱 SMTP 推送"""
 
     def send(self, title: str, content: str, account_config: Dict[str, Any] = None) -> bool:
-        to_email = account_config.get("to_email") if account_config else None
+        to_email = (account_config or {}).get("to_email") or self.config.get("to_email")
         if not to_email:
             logger.error("未提供收件人邮箱")
             return False
@@ -52,11 +53,12 @@ class EmailNotify(NotifyBase):
             msg.attach(MIMEText(html_content, "html", "utf-8"))
 
             # 发送邮件
+            tls = {"context": ssl.create_default_context()} if self.config.get("verify_tls") else {}
             if use_ssl:
-                server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10)
+                server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10, **tls)
             else:
                 server = smtplib.SMTP(smtp_host, smtp_port, timeout=10)
-                server.starttls()
+                server.starttls(**tls)
 
             server.login(username, password)
             server.sendmail(username, [to_email], msg.as_string())
@@ -70,10 +72,9 @@ class EmailNotify(NotifyBase):
             return False
 
     def test(self) -> bool:
-        # 测试发送到自己
-        username = self.config.get("username")
+        to_email = self.config.get("to_email") or self.config.get("username")
         return self.send(
             "测试通知",
             "这是一条测试消息，来自 AnyRouter 管理平台。",
-            {"to_email": username}
+            {"to_email": to_email}
         )

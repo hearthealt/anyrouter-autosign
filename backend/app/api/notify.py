@@ -2,6 +2,7 @@
 推送渠道管理 API
 """
 import json
+import time
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -16,8 +17,45 @@ from app.schemas import (
 from app.services import NotifyFactory
 from app.services.audit import log_action
 from app.api.deps import get_current_user
+from app.api.notify_wechat import binding_router
+from app.services.notify.providers import (
+    MANAGED_TYPES, PROVIDER_LABELS, MANAGED_EMAIL, WECHAT_MP, create_channel_notifier,
+    get_provider, provider_ready, valid_email, valid_openid,
+)
+from app.services.notify.wechat_binding import get_binding
 
 router = APIRouter(prefix="/notify", tags=["推送管理"])
+router.include_router(binding_router)
+
+
+def _managed_config(db: Session, kind: str, config: dict, user_id: int) -> dict:
+    provider = get_provider(db, kind)
+    if not provider_ready(kind, provider):
+        raise HTTPException(400, f"请先在发件配置中设置{PROVIDER_LABELS[kind]}")
+    if kind == MANAGED_EMAIL:
+        address = config.get("to_email")
+        address = address.strip() if isinstance(address, str) else None
+        if not valid_email(address):
+            raise HTTPException(400, "请填写有效的收件邮箱")
+        return {"to_email": address}
+
+    app_id = provider["app_id"]
+    binding_id = config.get("binding_id")
+    if binding_id is not None:
+        binding = get_binding(db, binding_id, user_id, app_id) if isinstance(binding_id, str) else None
+        if not binding or binding.expires_at <= int(time.time()) or not binding.openid:
+            raise HTTPException(400, "绑定未完成或已过期，请重新扫码")
+        openid = binding.openid
+    else:
+        openid = config.get("openid")
+        openid = openid.strip() if isinstance(openid, str) else None
+    if not valid_openid(openid):
+        raise HTTPException(400, "请扫码绑定或填写有效的接收者 OpenID")
+    return {"openid": openid, "app_id": app_id}
+
+
+def _managed_name(kind: str, config: dict) -> str:
+    return config["to_email"][:100] if kind == MANAGED_EMAIL else f"微信公众号 · {config['openid'][-6:]}"
 
 
 def remove_channel_from_sign_notify(db: Session, channel_id: int) -> bool:
@@ -66,6 +104,9 @@ def get_channels(db: Session = Depends(get_db)):
     result = []
     for channel in channels:
         config = json.loads(channel.config)
+        if channel.type in MANAGED_TYPES:
+            keys = ("to_email",) if channel.type == MANAGED_EMAIL else ("openid", "app_id")
+            config = {key: config[key] for key in keys if key in config}
         # 隐藏敏感信息
         safe_config = {}
         for key, value in config.items():
@@ -96,17 +137,25 @@ def create_channel(
 ):
     """添加推送渠道"""
     # 验证渠道类型
-    supported_types = NotifyFactory.get_supported_types()
+    supported_types = [*NotifyFactory.get_supported_types(), *sorted(MANAGED_TYPES)]
     if data.type not in supported_types:
         raise HTTPException(
             status_code=400,
             detail=f"不支持的渠道类型，支持: {', '.join(supported_types)}"
         )
 
+    config = data.config
+    name = data.name.strip()
+    if data.type in MANAGED_TYPES:
+        config = _managed_config(db, data.type, config, current_user.id)
+        name = name or _managed_name(data.type, config)
+    if not name:
+        raise HTTPException(400, "请输入渠道名称")
+
     channel = NotifyChannel(
         type=data.type,
-        name=data.name,
-        config=json.dumps(data.config),
+        name=name,
+        config=json.dumps(config),
         is_enabled=data.is_enabled
     )
 
@@ -149,13 +198,26 @@ def update_channel(
         raise HTTPException(status_code=404, detail="渠道不存在")
 
     changes = {}
+    name = data.name
+    if data.config is not None and channel.type in MANAGED_TYPES:
+        config = _managed_config(db, channel.type, data.config, current_user.id)
+        if channel.type == WECHAT_MP and not data.config.get("binding_id"):
+            old_config = json.loads(channel.config)
+            if old_config.get("app_id") not in (None, config["app_id"]) and old_config.get("openid") == config["openid"]:
+                raise HTTPException(400, "公众号已更换，请重新绑定或填写新的接收者 OpenID")
+        channel.config = json.dumps(config)
+        if name == "":
+            name = _managed_name(channel.type, config)
+        changes["config"] = "已更新"
 
-    if data.name is not None:
-        if channel.name != data.name:
-            changes["name"] = f"{channel.name} -> {data.name}"
-        channel.name = data.name
+    if name is not None:
+        if not name.strip():
+            raise HTTPException(400, "请输入渠道名称")
+        if channel.name != name:
+            changes["name"] = f"{channel.name} -> {name}"
+        channel.name = name
 
-    if data.config is not None:
+    if data.config is not None and channel.type not in MANAGED_TYPES:
         # 合并配置，保留未更新的敏感字段
         old_config = json.loads(channel.config)
         new_config = data.config
@@ -243,7 +305,7 @@ def test_channel(channel_id: int, db: Session = Depends(get_db)):
 
     try:
         config = json.loads(channel.config)
-        notifier = NotifyFactory.create(channel.type, config)
+        notifier = create_channel_notifier(db, channel.type, config)
         success = notifier.test()
 
         if success:
@@ -251,8 +313,10 @@ def test_channel(channel_id: int, db: Session = Depends(get_db)):
         else:
             return ApiResponse(success=False, message="测试消息发送失败")
 
-    except Exception as e:
-        return ApiResponse(success=False, message=f"测试失败: {str(e)}")
+    except ValueError as exc:
+        return ApiResponse(success=False, message=str(exc))
+    except Exception:
+        return ApiResponse(success=False, message="推送测试失败，请查看后端日志")
 
 
 @router.get("/accounts/{account_id}", response_model=ApiResponse)

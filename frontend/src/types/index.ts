@@ -230,7 +230,28 @@ export interface BatchSignResult {
 }
 
 // 推送渠道相关类型
-export type NotifyChannelType = 'pushplus' | 'wechat_mp' | 'wechat_work' | 'dingtalk' | 'feishu' | 'email'
+export type NotifyProviderType = 'qq_email' | 'wechat_mp_managed'
+export type NotifyChannelType = NotifyProviderType | 'pushplus' | 'wechat_mp' | 'wechat_work' | 'dingtalk' | 'feishu' | 'email'
+
+export interface NotifyProviderStatus {
+  ready: boolean
+  overridden: boolean
+  values: Record<string, string>
+  secrets: Record<string, boolean>
+  can_bind?: boolean
+  callback_path?: string
+}
+
+export type NotifyProviders = Record<NotifyProviderType, NotifyProviderStatus>
+
+export interface WeChatBinding {
+  id: string
+  qr_url: string
+  code: string | null
+  expires_at: number
+}
+
+export type WeChatBindingStatus = { status: 'pending' | 'expired' } | { status: 'bound'; openid: string }
 
 export interface NotifyChannel {
   id: number

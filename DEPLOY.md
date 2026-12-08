@@ -25,20 +25,29 @@ cd anyrouter-autosign
 
 ### 2. 启动后端
 
+本地后端与 Docker 镜像统一使用 Python 3.11。
+
+Windows PowerShell：
+
+```powershell
+cd backend
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+Linux/macOS：
+
 ```bash
 cd backend
+python3.11 -m venv .venv
+source .venv/bin/activate
+```
 
-# 创建虚拟环境
-python -m venv venv
+激活后安装依赖并启动服务：
 
-# 激活虚拟环境
-# Windows
-venv\Scripts\activate
-# Linux/macOS
-source venv/bin/activate
-
+```bash
 # 安装依赖
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 
 # 启动时自动创建 SQLite 数据目录
 # 开发环境读取仓库根目录的 .env（首次先 cp .env.example .env）
@@ -211,9 +220,9 @@ After=network.target
 Type=simple
 User=www-data
 WorkingDirectory=/opt/anyrouter-autosign/backend
-Environment="PATH=/opt/anyrouter-autosign/backend/venv/bin"
+Environment="PATH=/opt/anyrouter-autosign/backend/.venv/bin"
 Environment="ENVIRONMENT=production"
-ExecStart=/opt/anyrouter-autosign/backend/venv/bin/gunicorn app.main:app \
+ExecStart=/opt/anyrouter-autosign/backend/.venv/bin/gunicorn app.main:app \
   --workers 1 \
   --worker-class uvicorn.workers.UvicornWorker \
   --bind 127.0.0.1:8000

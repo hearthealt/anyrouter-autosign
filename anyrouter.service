@@ -6,9 +6,9 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=/www/wwwroot/anyrouter/backend
-Environment="PATH=/root/anaconda3/envs/anyrouter/bin"
+Environment="PATH=/www/wwwroot/anyrouter/backend/.venv/bin"
 Environment="ENVIRONMENT=production"
-ExecStart=/root/anaconda3/envs/anyrouter/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+ExecStart=/www/wwwroot/anyrouter/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 Restart=always
 RestartSec=10
 

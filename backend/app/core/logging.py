@@ -177,6 +177,8 @@ def setup_logging() -> None:
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # urllib3 调试日志会打印完整 URL，其中可能含调用令牌或 AppSecret。
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
 
     # 记录启动日志
     logger = logging.getLogger(__name__)

@@ -1,4 +1,5 @@
 import axios from 'axios'
+import type { NotifyProviderStatus, NotifyProviders, NotifyProviderType, WeChatBinding, WeChatBindingStatus } from '../types'
 import { getToken, removeToken } from '../utils/auth'
 import router from '../router'
 import { ApiError, apiError } from '../utils/apiError'
@@ -177,10 +178,20 @@ export const notifyApi = {
   createChannel: (data: any) => api.post('/notify/channels', data),
   updateChannel: (id: number, data: any) => api.put(`/notify/channels/${id}`, data),
   deleteChannel: (id: number) => api.delete(`/notify/channels/${id}`),
-  testChannel: (id: number) => api.post(`/notify/channels/${id}/test`),
+  testChannel: (id: number) => api.post<unknown, ApiResponse>(`/notify/channels/${id}/test`),
+  startWeChatBinding: (fixed = false) => api.post<unknown, ApiResponse<WeChatBinding>>('/notify/wechat/bindings', null, { params: { fixed } }),
+  getWeChatBinding: (id: string) => api.get<unknown, ApiResponse<WeChatBindingStatus>>(`/notify/wechat/bindings/${encodeURIComponent(id)}`),
   getAccountNotify: (accountId: number) => api.get(`/notify/accounts/${accountId}`),
   updateAccountNotify: (accountId: number, data: any) =>
     api.put(`/notify/accounts/${accountId}`, data)
+}
+
+export const notifyProviderApi = {
+  get: () => api.get<unknown, ApiResponse<NotifyProviders>>('/settings/notify-providers'),
+  update: (type: NotifyProviderType, data: Record<string, string>) =>
+    api.put<unknown, ApiResponse<NotifyProviderStatus>>(`/settings/notify-providers/${type}`, data),
+  reset: (type: NotifyProviderType) =>
+    api.delete<unknown, ApiResponse<NotifyProviderStatus>>(`/settings/notify-providers/${type}`)
 }
 
 // 仪表盘 API

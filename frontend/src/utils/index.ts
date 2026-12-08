@@ -136,11 +136,13 @@ export function formatDateTime(date: string | Date): string {
  */
 export const channelTypes: Record<string, string> = {
   pushplus: 'PushPlus',
-  wechat_mp: '微信公众号',
+  qq_email: '邮箱',
+  wechat_mp_managed: '微信公众号',
+  wechat_mp: '微信公众号（自定义）',
   wechat_work: '企业微信',
   dingtalk: '钉钉机器人',
   feishu: '飞书机器人',
-  email: '邮箱 (SMTP)'
+  email: '自定义 SMTP'
 }
 
 /**

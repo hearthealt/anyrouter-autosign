@@ -98,6 +98,21 @@ class Settings(BaseSettings):
     default_admin_username: str = "admin"
     default_admin_password: str = "admin123"
 
+    # ============ 内置推送渠道（可由系统设置覆盖）============
+    smtp_host: str = ""
+    smtp_port: str = ""
+    smtp_from: str = ""
+    smtp_password: str = ""
+    # 兼容旧版预设 QQ 邮箱的环境变量。
+    qq_smtp_from: str = ""
+    qq_smtp_auth_code: str = ""
+    wechat_mp_app_id: str = ""
+    wechat_mp_app_secret: str = ""
+    wechat_mp_template_id: str = ""
+    wechat_mp_qr_url: str = ""
+    wechat_mp_callback_token: str = ""
+    wechat_mp_encoding_aes_key: str = ""
+
     # ============ 前端静态文件 ============
     # 单容器部署时前端产物在 /app/web（留空即用 BASE_DIR.parent / "web"）。
     # 本地想验证同源部署可指向 ../frontend/dist。

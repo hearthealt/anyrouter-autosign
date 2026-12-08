@@ -30,6 +30,8 @@ from app.api import (
     system_router
 )
 from app.api.deps import get_current_user
+from app.api.notify_providers import router as notify_providers_router
+from app.api.notify_wechat import callback_router as wechat_callback_router
 from app.database import init_db
 from app.services.scheduler import init_scheduler, shutdown_scheduler
 
@@ -87,6 +89,8 @@ app.include_router(sign_router, prefix="/api/v1", dependencies=[Depends(get_curr
 app.include_router(notify_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])
 app.include_router(dashboard_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])
 app.include_router(settings_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])
+app.include_router(notify_providers_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])
+app.include_router(wechat_callback_router, prefix="/api/v1")
 app.include_router(api_endpoints_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])
 app.include_router(backup_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])
 app.include_router(statistics_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])

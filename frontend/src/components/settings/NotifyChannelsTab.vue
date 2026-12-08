@@ -4,6 +4,10 @@
       <div class="pane-head">
         <h2 class="pane-title">推送渠道</h2>
         <div class="pane-actions">
+          <UiButton size="small" @click="openProviders()">
+            <template #icon><Settings2 /></template>
+            发件配置
+          </UiButton>
           <UiButton type="primary" size="small" @click="showAddChannelModal">
             <template #icon><Plus /></template>
             添加渠道
@@ -59,32 +63,49 @@
     </div>
   </UiLoading>
 
-  <UiModal v-model:show="showChannelModal" bare :width="480" :mask-closable="false">
+  <!-- Swap panels without discarding the channel draft or stacking backdrops. -->
+  <NotifyProvidersModal v-if="showProviders" :initial-kind="providerKind" :providers="providers" @close="showProviders = false" @saved="updateProvider" />
+  <UiModal v-else v-model:show="showChannelModal" aria-label="推送渠道" bare :width="480" :mask-closable="false">
     <div class="modal-container">
       <div class="modal-header">
         <h3>{{ editingChannel ? '编辑渠道' : '添加渠道' }}</h3>
-        <UiButton text @click="showChannelModal = false">
+        <UiButton text aria-label="关闭" @click="showChannelModal = false">
           <X :size="18" />
         </UiButton>
       </div>
       <div class="modal-body">
         <div class="modal-grid">
           <div class="form-item">
+            <label>渠道类型</label>
+            <UiSelect :value="channelForm.channel_type" :options="channelTypeOptions" size="small" :disabled="!!editingChannel" aria-label="渠道类型" @update:value="changeType" />
+          </div>
+          <div v-if="!managedType" class="form-item">
             <label>渠道名称</label>
             <UiInput v-model:value="channelForm.name" size="small" placeholder="给渠道起个名字" />
           </div>
-          <div class="form-item">
-            <label>渠道类型</label>
-            <UiSelect v-model:value="channelForm.channel_type" :options="channelTypeOptions" size="small" :disabled="!!editingChannel" />
-          </div>
-          <div class="form-item form-item--row">
+          <div v-if="!managedType || editingChannel" class="form-item form-item--row">
             <label>启用状态</label>
             <UiSwitch v-model:value="channelForm.is_enabled" size="small" />
           </div>
         </div>
 
-        <div class="modal-grid modal-grid--config">
-          <div class="pane-section-title">渠道配置</div>
+        <div v-if="needsProvider" class="provider-required">
+          <span>发件方未配置</span>
+          <UiButton size="small" @click="openProviders(managedType || undefined)">发件配置</UiButton>
+        </div>
+        <div v-else class="modal-grid modal-grid--config" :class="{ 'recipient-only': managedType }">
+          <div v-if="!managedType" class="pane-section-title">渠道配置</div>
+
+          <div v-if="channelForm.channel_type === 'qq_email'" class="form-item">
+            <label for="managed-qq-recipient">收件邮箱</label>
+            <UiInput id="managed-qq-recipient" v-model:value="channelForm.config.to_email" type="email" :maxlength="254" size="small" aria-label="收件邮箱" />
+          </div>
+          <WeChatRecipientField
+            v-if="channelForm.channel_type === 'wechat_mp_managed'"
+            v-model:openid="channelForm.config.openid"
+            v-model:binding-id="bindingId"
+            :provider="activeProvider"
+          />
 
           <template v-if="channelForm.channel_type === 'pushplus'">
             <div class="form-item">
@@ -169,7 +190,7 @@
       </div>
       <div class="modal-footer">
         <UiButton size="small" @click="showChannelModal = false">取消</UiButton>
-        <UiButton size="small" type="primary" @click="saveChannel" :loading="savingChannel">保存</UiButton>
+        <UiButton size="small" type="primary" @click="saveChannel" :loading="savingChannel" :disabled="needsProvider && !editingChannel">保存</UiButton>
       </div>
     </div>
   </UiModal>
@@ -177,10 +198,13 @@
 
 <script setup lang="ts">
 import { UiButton, UiConfirm, UiInput, UiLoading, UiModal, UiNumberInput, UiSelect, UiSwitch } from '../../ui'
-import { ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import type { Component } from 'vue'
-import { Bell, Mail, MessageCircle, MessageSquare, Pencil, Plus, Send, Trash2, X } from 'lucide-vue-next'
-import { notifyApi } from '../../api'
+import { Bell, Mail, MessageCircle, MessageSquare, Pencil, Plus, Send, Settings2, Trash2, X } from 'lucide-vue-next'
+import { notifyApi, notifyProviderApi } from '../../api'
+import type { NotifyProviderStatus, NotifyProviders, NotifyProviderType } from '../../types'
+import NotifyProvidersModal from './NotifyProvidersModal.vue'
+import WeChatRecipientField from './WeChatRecipientField.vue'
 import { channelTypes, getChannelTypeName } from '../../utils'
 import { apiError } from '../../utils/apiError'
 
@@ -192,6 +216,8 @@ const getChannelIcon = (type: string): Component => {
   const icons: Record<string, Component> = {
     pushplus: Send,
     wechat_mp: MessageSquare,
+    wechat_mp_managed: MessageSquare,
+    qq_email: Mail,
     wechat_work: MessageSquare,
     dingtalk: MessageCircle,
     feishu: MessageCircle,
@@ -206,6 +232,10 @@ const testingId = ref<number | null>(null)
 const showChannelModal = ref(false)
 const editingChannel = ref<any>(null)
 const savingChannel = ref(false)
+const showProviders = ref(false)
+const providerKind = ref<NotifyProviderType>('qq_email')
+const providers = ref<NotifyProviders | null>(null)
+const bindingId = ref<string | null>(null)
 const channelForm = ref({
   name: '',
   channel_type: 'pushplus',
@@ -214,6 +244,45 @@ const channelForm = ref({
 })
 
 const channelTypeOptions = Object.entries(channelTypes).map(([value, label]) => ({ value, label }))
+const managedType = computed(() => {
+  const type = channelForm.value.channel_type
+  return type === 'qq_email' || type === 'wechat_mp_managed' ? type : null
+})
+const activeProvider = computed(() => managedType.value ? providers.value?.[managedType.value] : undefined)
+const needsProvider = computed(() => !!managedType.value && !!providers.value && !activeProvider.value?.ready)
+
+let providerRequest: Promise<void> | undefined
+function loadProviders() {
+  providerRequest ??= notifyProviderApi.get().then(response => {
+    if (!response.success || !response.data) throw new Error(response.message || '无法读取发件配置')
+    providers.value = response.data
+  }).finally(() => { providerRequest = undefined })
+  return providerRequest
+}
+
+async function openProviders(kind: NotifyProviderType = 'qq_email') {
+  const fromChannel = showChannelModal.value
+  try {
+    if (!providers.value) await loadProviders()
+  } catch (error) {
+    window.$notify(apiError(error), 'error')
+    return
+  }
+  if (showProviders.value || fromChannel !== showChannelModal.value) return
+  providerKind.value = kind
+  showProviders.value = true
+}
+
+function updateProvider(kind: NotifyProviderType, status: NotifyProviderStatus) {
+  if (providers.value) providers.value = { ...providers.value, [kind]: status }
+}
+
+function changeType(value: unknown) {
+  if (typeof value !== 'string' || value === channelForm.value.channel_type) return
+  bindingId.value = null
+  channelForm.value.channel_type = value
+  channelForm.value.config = {}
+}
 
 watch(() => channels.value.length, v => emit('update:count', v))
 
@@ -231,36 +300,46 @@ const load = async () => {
 
 const showAddChannelModal = () => {
   editingChannel.value = null
-  channelForm.value = { name: '', channel_type: 'pushplus', is_enabled: true, config: {} }
+  bindingId.value = null
+  const channelType = providers.value?.qq_email.ready ? 'qq_email' : providers.value?.wechat_mp_managed.ready ? 'wechat_mp_managed' : 'pushplus'
+  channelForm.value = { name: '', channel_type: channelType, is_enabled: true, config: {} }
   showChannelModal.value = true
 }
 
 const editChannel = (channel: any) => {
   editingChannel.value = channel
+  bindingId.value = null
+  const config = { ...channel.config }
+  const appId = providers.value?.wechat_mp_managed.values.app_id
+  if (channel.type === 'wechat_mp_managed' && appId && appId !== config.app_id) config.openid = ''
   channelForm.value = {
     name: channel.name,
     channel_type: channel.type,
     is_enabled: channel.is_enabled,
-    config: { ...channel.config }
+    config
   }
   showChannelModal.value = true
 }
 
 const saveChannel = async () => {
-  if (!channelForm.value.name.trim()) {
+  if (!managedType.value && !channelForm.value.name.trim()) {
     window.$notify('请输入渠道名称', 'warning')
     return
   }
   savingChannel.value = true
   try {
+    const form = channelForm.value
+    const config = managedType.value === 'qq_email' ? { to_email: form.config.to_email } :
+      managedType.value === 'wechat_mp_managed' ? (bindingId.value ? { binding_id: bindingId.value } : { openid: form.config.openid }) : form.config
     const payload = {
-      type: channelForm.value.channel_type,
-      name: channelForm.value.name,
-      config: channelForm.value.config,
-      is_enabled: channelForm.value.is_enabled
+      type: form.channel_type,
+      name: managedType.value ? '' : form.name,
+      config,
+      is_enabled: form.is_enabled
     }
     if (editingChannel.value) {
-      await notifyApi.updateChannel(editingChannel.value.id, payload)
+      const changeStateOnly = needsProvider.value || (managedType.value === 'wechat_mp_managed' && !form.is_enabled && !form.config.openid)
+      await notifyApi.updateChannel(editingChannel.value.id, changeStateOnly ? { is_enabled: form.is_enabled } : payload)
       window.$notify('渠道更新成功', 'success')
     } else {
       await notifyApi.createChannel(payload)
@@ -288,7 +367,8 @@ const deleteChannel = async (id: number) => {
 const testChannel = async (channel: any) => {
   testingId.value = channel.id
   try {
-    await notifyApi.testChannel(channel.id)
+    const response = await notifyApi.testChannel(channel.id)
+    if (!response.success) throw new Error(response.message || '测试消息发送失败')
     window.$notify('测试消息已发送', 'success')
   } catch (e) {
     window.$notify(apiError(e), 'error')
@@ -299,7 +379,10 @@ const testChannel = async (channel: any) => {
 
 defineExpose({ load })
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadProviders().catch(() => { /* Opening the dialog retries and reports errors. */ })
+})
 </script>
 
 <style scoped>
@@ -343,10 +426,11 @@ onMounted(load)
 }
 
 .channel-icon.wechat_mp,
+.channel-icon.wechat_mp_managed,
 .channel-icon.wechat_work { background: var(--ok-wash); color: var(--ok); }
 .channel-icon.dingtalk { background: var(--info-wash); color: var(--info); }
 .channel-icon.feishu { background: var(--warn-wash); color: var(--warn); }
-.channel-icon.email { background: var(--bad-wash); color: var(--bad); }
+.channel-icon.email, .channel-icon.qq_email { background: var(--bad-wash); color: var(--bad); }
 
 .channel-card-heading {
   display: flex;
@@ -469,6 +553,8 @@ onMounted(load)
 }
 
 .form-item--row label { margin-bottom: 0; }
+.modal-grid--config.recipient-only { margin-top: var(--s3); padding-top: 0; border: 0; }
+.provider-required { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin-top: var(--s3); font-size: var(--fn-sm); }
 
 .form-row {
   display: flex;
