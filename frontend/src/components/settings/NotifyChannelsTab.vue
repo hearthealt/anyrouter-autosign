@@ -4,6 +4,10 @@
       <div class="pane-head">
         <h2 class="pane-title">推送渠道</h2>
         <div class="pane-actions">
+          <UiButton size="small" @click="goToTemplates">
+            <template #icon><FileText /></template>
+            通知模板
+          </UiButton>
           <UiButton size="small" @click="openProviders()">
             <template #icon><Settings2 /></template>
             发件配置
@@ -198,9 +202,10 @@
 
 <script setup lang="ts">
 import { UiButton, UiConfirm, UiInput, UiLoading, UiModal, UiNumberInput, UiSelect, UiSwitch } from '../../ui'
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, inject, ref, onMounted, watch } from 'vue'
 import type { Component } from 'vue'
-import { Bell, Mail, MessageCircle, MessageSquare, Pencil, Plus, Send, Settings2, Trash2, X } from 'lucide-vue-next'
+import { routerKey } from 'vue-router'
+import { Bell, FileText, Mail, MessageCircle, MessageSquare, Pencil, Plus, Send, Settings2, Trash2, X } from 'lucide-vue-next'
 import { notifyApi, notifyProviderApi } from '../../api'
 import type { NotifyProviderStatus, NotifyProviders, NotifyProviderType } from '../../types'
 import NotifyProvidersModal from './NotifyProvidersModal.vue'
@@ -211,6 +216,11 @@ import { apiError } from '../../utils/apiError'
 const emit = defineEmits<{
   (e: 'update:count', v: number): void
 }>()
+
+const router = inject(routerKey, null)
+const goToTemplates = () => {
+  void router?.push({ path: '/settings', query: { tab: 'notify-templates' } })
+}
 
 const getChannelIcon = (type: string): Component => {
   const icons: Record<string, Component> = {

@@ -9,6 +9,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import Account
 from app.services.adapters import adapter_registry
+from app.utils.format import format_quota
 from app.utils.platform import get_account_platform_config
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,7 @@ def execute_account_sign(account_id: int) -> Dict[str, Any]:
             return _skipped_sign_result(account_id, username, "账号未配置平台")
 
         platform_config = get_account_platform_config(account)
+        platform_name = account.platform.name if account.platform else ""
         reward_unit = "quota" if platform_config.get("adapter_type") == "new_api" else "count"
         request_success, result = execute_sign_request(
             db,
@@ -103,10 +105,18 @@ def execute_account_sign(account_id: int) -> Dict[str, Any]:
         else:
             db.commit()
 
+        balance_display = (
+            format_quota(account.cached_quota or 0)
+            if platform_config.get("adapter_type") == "new_api" and account.cached_quota is not None
+            else ""
+        )
+
         if not request_success:
             return {
                 "account_id": account.id,
                 "username": account.username or username,
+                "platform_name": platform_name,
+                "balance_display": balance_display,
                 "skipped": False,
                 "success": False,
                 "already_signed": False,
@@ -120,6 +130,8 @@ def execute_account_sign(account_id: int) -> Dict[str, Any]:
         return {
             "account_id": account.id,
             "username": account.username or username,
+            "platform_name": platform_name,
+            "balance_display": balance_display,
             "skipped": False,
             "success": bool(result.get("success", False)),
             "already_signed": bool(result.get("already_signed", False)),

@@ -255,10 +255,131 @@ export type WeChatBindingStatus = { status: 'pending' | 'expired' } | { status: 
 
 export interface WeChatNotificationDetail {
   title: string
+  subtitle?: string
   sent_at: string
   summary: { total: number; success: number; already_signed: number; failed: number; reward: string } | null
-  accounts: { name: string; status: 'success' | 'already_signed' | 'failed'; message: string }[]
+  facts?: { label: string; value: string; emphasis?: 'normal' | 'success' | 'warning' | 'danger' | 'info' }[]
+  accounts: {
+    name: string
+    status: 'success' | 'already_signed' | 'failed'
+    message: string
+    platform?: string
+    balance?: string
+    retry_count?: number
+  }[]
+  omitted_accounts?: number
   content: string
+  suggestion?: string
+  footer?: string
+}
+
+export type NotifyTemplateKind = 'sign' | 'alert' | 'test'
+export type NotifyThemeStyle = 'auto' | 'emerald' | 'indigo' | 'slate' | 'amber'
+
+export interface NotifyTemplateVariable {
+  key: string
+  label: string
+  example: string
+}
+
+export interface NotifyTemplatePreset {
+  id: string
+  name: string
+  desc: string
+  patch: Record<string, any>
+}
+
+export interface SignNotifyTemplate {
+  title: string
+  subtitle: string
+  header_text: string
+  footer_text: string
+  panel_url: string
+  theme_style: NotifyThemeStyle
+  show_summary: boolean
+  show_accounts: boolean
+  show_only_failed: boolean
+  show_platform: boolean
+  show_reward: boolean
+  show_balance: boolean
+  show_failure_reason: boolean
+  show_time: boolean
+  notify_only_on_failure: boolean
+  max_accounts: number
+  wechat_show_real_names: boolean
+}
+
+export interface AlertNotifyTemplate {
+  title: string
+  subtitle: string
+  header_text: string
+  suggestion: string
+  footer_text: string
+  panel_url: string
+  theme_style: NotifyThemeStyle
+  show_platform: boolean
+  show_error: boolean
+  show_balance: boolean
+  show_group: boolean
+  show_last_check: boolean
+  show_suggestion: boolean
+  show_time: boolean
+  wechat_show_real_names: boolean
+}
+
+export interface TestNotifyTemplate {
+  title: string
+  subtitle: string
+  header_text: string
+  footer_text: string
+  panel_url: string
+  theme_style: NotifyThemeStyle
+  use_sample_sign_preview: boolean
+  show_channel_info: boolean
+  show_platform: boolean
+  show_reward: boolean
+  show_balance: boolean
+  show_time: boolean
+  wechat_show_real_names: boolean
+}
+
+export interface NotifyTemplateMap {
+  sign: SignNotifyTemplate
+  alert: AlertNotifyTemplate
+  test: TestNotifyTemplate
+}
+
+export interface NotifyTemplatesResponse {
+  templates: NotifyTemplateMap
+  defaults: NotifyTemplateMap
+  variables: Record<NotifyTemplateKind, NotifyTemplateVariable[]>
+  presets: Record<NotifyTemplateKind, NotifyTemplatePreset[]>
+  customized: Record<NotifyTemplateKind, boolean>
+}
+
+export interface NotifyTemplatePreviewBundle {
+  kind: NotifyTemplateKind
+  channel_type: string
+  scenario?: string
+  level: 'success' | 'warning' | 'danger' | 'info'
+  badge: string
+  title: string
+  html: string
+  plain_text: string
+  dingtalk_markdown: string
+  wechat_work_markdown: string
+  feishu_card: {
+    config?: Record<string, any>
+    header: {
+      title: { tag: string; content: string }
+      template: string
+    }
+    elements: Array<Record<string, any>>
+  }
+  wechat_mp: {
+    keywords: Record<string, string>
+    detail: WeChatNotificationDetail
+  }
 }
 
 export interface NotifyChannel {

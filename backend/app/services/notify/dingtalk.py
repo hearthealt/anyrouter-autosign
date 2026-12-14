@@ -11,6 +11,7 @@ import logging
 from typing import Dict, Any
 
 from .base import NotifyBase, NotifyFactory
+from .renderer import NotificationMessage, render_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -34,24 +35,23 @@ class DingTalkNotify(NotifyBase):
 
         return f"&timestamp={timestamp}&sign={sign}"
 
-    def send(self, title: str, content: str, account_config: Dict[str, Any] = None) -> bool:
+    def _send_markdown(self, title: str, markdown_text: str, account_config: Dict[str, Any] = None) -> bool:
         try:
-            webhook = self.config.get("webhook")
+            webhook = self.config.get("webhook_url") or self.config.get("webhook")
             if not webhook:
                 logger.error("钉钉 webhook 未配置")
                 return False
 
             url = webhook + self._get_sign()
 
-            data = {
+            data: dict[str, Any] = {
                 "msgtype": "markdown",
                 "markdown": {
                     "title": title,
-                    "text": f"## {title}\n\n{content}"
+                    "text": markdown_text,
                 }
             }
 
-            # 处理 @ 指定人
             if account_config and account_config.get("at_mobiles"):
                 data["at"] = {
                     "atMobiles": account_config["at_mobiles"],
@@ -72,5 +72,18 @@ class DingTalkNotify(NotifyBase):
             logger.error(f"钉钉推送异常: {e}")
             return False
 
+    def send_message(self, message: NotificationMessage, account_config: Dict[str, Any] = None) -> bool:
+        return self._send_markdown(
+            message.title,
+            render_markdown(message, flavor="dingtalk"),
+            account_config,
+        )
+
+    def send(self, title: str, content: str, account_config: Dict[str, Any] = None) -> bool:
+        return self._send_markdown(title, f"## {title}\n\n{content}", account_config)
+
     def test(self) -> bool:
-        return self.send("测试通知", "这是一条测试消息，来自 AnyRouter 管理平台。")
+        from .templates import build_test_notification
+
+        message, _ = build_test_notification(None, channel_name="钉钉机器人", channel_type="dingtalk")
+        return self.send_message(message)

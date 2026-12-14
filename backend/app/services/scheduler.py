@@ -22,6 +22,8 @@ from app.services.signing import execute_sign_batch
 from app.services.events import publish_event
 from app.services.newapi_credentials import AUTH_CODE_UPSTREAM_CHALLENGE
 from app.services.notify.providers import MANAGED_TYPES, create_channel_notifier
+from app.services.notify.renderer import NotificationMessage, NotificationSummary, render_plain_text
+from app.services.notify.templates import build_alert_notification, build_sign_notification, get_template
 from app.services.notify.wechat_detail import WeChatNotice, WeChatSignSummary
 from app.services.notify.wechat_mp import WeChatMPNotify
 from app.utils import add_reward_total, format_quota, format_reward_totals, get_account_platform_config
@@ -82,7 +84,13 @@ def _global_channel_config(channel_type: str, config: dict) -> dict:
 
 
 def send_global_notification(
-    db, title: str, content: str, channel_ids: list[int], *, wechat_notice: WeChatNotice | None = None,
+    db,
+    title: str,
+    content: str,
+    channel_ids: list[int],
+    *,
+    wechat_notice: WeChatNotice | None = None,
+    message: NotificationMessage | None = None,
 ):
     """向指定的全局推送渠道发送通知。"""
     if not channel_ids:
@@ -105,6 +113,8 @@ def send_global_notification(
                 if wechat_notice is None:
                     wechat_notice = WeChatNotice(title)
                 result = notifier.send_notice(wechat_notice, db)
+            elif message is not None:
+                result = notifier.send_message(message, _global_channel_config(channel.type, config))
             else:
                 result = notifier.send(title, content, _global_channel_config(channel.type, config))
             if result:
@@ -160,15 +170,36 @@ def send_sign_summary_notification(
     if not get_setting_value(db, "sign_notify_enabled", False):
         logger.info("签到推送未启用，跳过定时签到汇总通知")
         return
+    sign_template = get_template(db, "sign")
+    if sign_template.get("notify_only_on_failure") and fail_count <= 0:
+        logger.info("签到通知已设为仅失败时推送且本次无失败账号，跳过通知")
+        return
     channel_ids = normalize_channel_ids(get_setting_value(db, "sign_notify_channel_ids", []) or [])
     sent_at = datetime.now()
-    summary = WeChatSignSummary(
-        total=total_count, success=success_count, already_signed=already_signed_count, failed=fail_count,
-        reward=format_reward_totals(reward_totals) if reward_totals else format_quota(reward_quota),
+    reward_text = format_reward_totals(reward_totals) if reward_totals else format_quota(reward_quota)
+    summary = NotificationSummary(
+        total=total_count,
+        success=success_count,
+        already_signed=already_signed_count,
+        failed=fail_count,
+        reward=reward_text,
     )
-    content = build_sign_summary_content(summary, failed_items, sent_at)
-    notice = WeChatNotice(title, sent_at=sent_at, summary=summary, account_results=account_results)
-    send_global_notification(db, title, content, channel_ids, wechat_notice=notice)
+    message, notice = build_sign_notification(
+        db,
+        task_name=title,
+        summary=summary,
+        account_results=account_results,
+        sent_at=sent_at,
+    )
+    content = render_plain_text(message)
+    send_global_notification(
+        db,
+        message.title,
+        content,
+        channel_ids,
+        wechat_notice=notice,
+        message=message,
+    )
 
 
 def execute_sign(db, account) -> dict:
@@ -329,12 +360,15 @@ def auto_sign_job():
             event_payloads.append({
                 "account_id": account_id,
                 "username": username,
+                "platform_name": result.get("platform_name") or "",
+                "balance_display": result.get("balance_display") or "",
                 "success": sign_success,
                 "already_signed": already_signed,
                 "message": log_message,
                 "reward_quota": reward_quota,
                 "reward_display": reward_display,
                 "reward_unit": reward_unit,
+                "retry_count": 0,
             })
 
         db.commit()
@@ -490,12 +524,15 @@ def retry_sign_job(accounts: list, max_retries: int, retry_interval: int):
             event_payloads.append({
                 "account_id": account_id,
                 "username": username,
+                "platform_name": result.get("platform_name") or "",
+                "balance_display": result.get("balance_display") or "",
                 "success": sign_success,
                 "already_signed": already_signed,
                 "message": log_message,
                 "reward_quota": reward_quota,
                 "reward_display": reward_display,
                 "reward_unit": reward_unit,
+                "retry_count": retry_count,
             })
 
         db.commit()
@@ -694,11 +731,24 @@ def send_health_alert_for_account(db, account):
         if not channels:
             return
 
-        title = f"账号健康告警 - {account.username}"
-        content = f"账号 {account.username} 凭证异常: {account.health_message or '未知错误'}\n请及时更新 Session Cookie。"
+        platform = getattr(account, "platform", None)
+        group = getattr(account, "group", None)
+        cached_quota = getattr(account, "cached_quota", None)
+        last_check = getattr(account, "last_health_check", None)
+        balance_display = format_quota(cached_quota) if isinstance(cached_quota, (int, float)) and cached_quota > 0 else ""
+        last_check_text = last_check.strftime("%Y-%m-%d %H:%M:%S") if isinstance(last_check, datetime) else ""
+
+        message, wechat_notice = build_alert_notification(
+            db,
+            username=account.username or f"账号 {account.id}",
+            error_message=account.health_message or "未知错误",
+            platform_name=getattr(platform, "name", "") if platform else "",
+            balance_display=balance_display,
+            group_name=getattr(group, "name", "") if group else "",
+            last_check_text=last_check_text,
+        )
 
         account_notify_map = {n.channel_id: n for n in account_notifies}
-        wechat_notice = WeChatNotice(title, kind="health")
 
         for channel in channels:
             try:
@@ -716,7 +766,7 @@ def send_health_alert_for_account(db, account):
                 if isinstance(notifier, WeChatMPNotify):
                     result = notifier.send_notice(wechat_notice, db, openid=merged_config.get("openid"))
                 else:
-                    result = notifier.send(title, content, merged_config)
+                    result = notifier.send_message(message, merged_config)
                 if result:
                     logger.info(f"健康告警发送成功: {channel.name} -> {account.username}")
                 else:

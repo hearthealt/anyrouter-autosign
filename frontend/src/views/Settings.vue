@@ -38,10 +38,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Bell, CalendarCheck, DatabaseBackup, FolderOpen, PackageCheck, ScrollText, Terminal } from 'lucide-vue-next'
+import { Bell, CalendarCheck, DatabaseBackup, FileText, FolderOpen, PackageCheck, ScrollText, Terminal } from 'lucide-vue-next'
 import { UiSelect } from '../ui'
 import GeneralSettingsTab from '../components/settings/GeneralSettingsTab.vue'
 import NotifyChannelsTab from '../components/settings/NotifyChannelsTab.vue'
+import NotifyTemplatesTab from '../components/settings/NotifyTemplatesTab.vue'
 import BackupTab from '../components/settings/BackupTab.vue'
 import GroupsTab from '../components/settings/GroupsTab.vue'
 import AuditLogsTab from '../components/settings/AuditLogsTab.vue'
@@ -55,6 +56,7 @@ const groups = [
   { label: '日常', entries: [
     { key: 'general', label: '签到设置', icon: CalendarCheck, component: GeneralSettingsTab },
     { key: 'notify', label: '推送渠道', icon: Bell, component: NotifyChannelsTab },
+    { key: 'notify-templates', label: '通知模板', icon: FileText, component: NotifyTemplatesTab },
   ] },
   { label: '数据', entries: [
     { key: 'groups', label: '账号分组', icon: FolderOpen, component: GroupsTab },

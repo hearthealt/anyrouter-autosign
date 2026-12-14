@@ -10,8 +10,17 @@ import logging
 from typing import Dict, Any
 
 from .base import NotifyBase, NotifyFactory
+from .renderer import NotificationMessage, render_feishu_card
 
 logger = logging.getLogger(__name__)
+
+
+def _infer_level(title: str):
+    if any(word in title for word in ("失败", "异常", "告警", "错误")):
+        return "danger"
+    if "测试" in title:
+        return "info"
+    return "success"
 
 
 @NotifyFactory.register("feishu")
@@ -33,7 +42,7 @@ class FeishuNotify(NotifyBase):
         sign = base64.b64encode(hmac_code).decode('utf-8')
         return sign
 
-    def send(self, title: str, content: str, account_config: Dict[str, Any] = None) -> bool:
+    def _post_card(self, card: dict[str, Any]) -> bool:
         try:
             webhook = self.config.get("webhook_url") or self.config.get("webhook")
             if not webhook:
@@ -41,27 +50,9 @@ class FeishuNotify(NotifyBase):
                 return False
 
             timestamp = str(int(time.time()))
-
-            data = {
+            data: dict[str, Any] = {
                 "msg_type": "interactive",
-                "card": {
-                    "header": {
-                        "title": {
-                            "tag": "plain_text",
-                            "content": title
-                        },
-                        "template": "green" if "成功" in title else "red"
-                    },
-                    "elements": [
-                        {
-                            "tag": "div",
-                            "text": {
-                                "tag": "plain_text",
-                                "content": content
-                            }
-                        }
-                    ]
-                }
+                "card": card,
             }
 
             secret = self.config.get("secret")
@@ -83,5 +74,21 @@ class FeishuNotify(NotifyBase):
             logger.error(f"飞书推送异常: {e}")
             return False
 
+    def send_message(self, message: NotificationMessage, account_config: Dict[str, Any] = None) -> bool:
+        return self._post_card(render_feishu_card(message))
+
+    def send(self, title: str, content: str, account_config: Dict[str, Any] = None) -> bool:
+        message = NotificationMessage(
+            kind="sign",
+            level=_infer_level(title),
+            title=title,
+            header_text=content,
+            footer_text="AnyRouter 自动推送",
+        )
+        return self.send_message(message, account_config)
+
     def test(self) -> bool:
-        return self.send("测试通知", "这是一条测试消息，来自 AnyRouter 管理平台。")
+        from .templates import build_test_notification
+
+        message, _ = build_test_notification(None, channel_name="飞书机器人", channel_type="feishu")
+        return self.send_message(message)

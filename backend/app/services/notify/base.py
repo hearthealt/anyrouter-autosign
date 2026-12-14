@@ -2,8 +2,11 @@
 推送服务基类
 """
 from abc import ABC, abstractmethod
-from typing import Dict, Any
+from typing import Dict, Any, TYPE_CHECKING
 import logging
+
+if TYPE_CHECKING:
+    from .renderer import NotificationMessage
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,12 @@ class NotifyBase(ABC):
             bool: 是否发送成功
         """
         pass
+
+    def send_message(self, message: "NotificationMessage", account_config: Dict[str, Any] = None) -> bool:
+        """发送结构化通知，子类可重写以输出各渠道最佳卡片/HTML/Markdown 排版。"""
+        from .renderer import render_plain_text
+
+        return self.send(message.title, render_plain_text(message), account_config)
 
     @abstractmethod
     def test(self) -> bool:

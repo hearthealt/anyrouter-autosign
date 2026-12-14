@@ -1,5 +1,15 @@
 import axios from 'axios'
-import type { NotifyProviderStatus, NotifyProviders, NotifyProviderType, WeChatBinding, WeChatBindingStatus, WeChatNotificationDetail } from '../types'
+import type {
+  NotifyProviderStatus,
+  NotifyProviders,
+  NotifyProviderType,
+  NotifyTemplateKind,
+  NotifyTemplatePreviewBundle,
+  NotifyTemplatesResponse,
+  WeChatBinding,
+  WeChatBindingStatus,
+  WeChatNotificationDetail,
+} from '../types'
 import { getToken, removeToken } from '../utils/auth'
 import router from '../router'
 import { ApiError, apiError } from '../utils/apiError'
@@ -193,6 +203,27 @@ export const notifyProviderApi = {
     api.put<unknown, ApiResponse<NotifyProviderStatus>>(`/settings/notify-providers/${type}`, data),
   reset: (type: NotifyProviderType) =>
     api.delete<unknown, ApiResponse<NotifyProviderStatus>>(`/settings/notify-providers/${type}`)
+}
+
+export const notifyTemplateApi = {
+  getAll: () => api.get<unknown, ApiResponse<NotifyTemplatesResponse>>('/notify/templates'),
+  update: (kind: NotifyTemplateKind, data: Record<string, any>) =>
+    api.put<unknown, ApiResponse<Record<string, any>>>(`/notify/templates/${kind}`, data),
+  reset: (kind: NotifyTemplateKind) =>
+    api.delete<unknown, ApiResponse<Record<string, any>>>(`/notify/templates/${kind}`),
+  preview: (data: {
+    kind: NotifyTemplateKind
+    channel_type: string
+    channel_name?: string
+    scenario?: string
+    template: Record<string, any>
+  }) => api.post<unknown, ApiResponse<NotifyTemplatePreviewBundle>>('/notify/templates/preview', data),
+  testSend: (data: {
+    kind: NotifyTemplateKind
+    channel_id: number
+    scenario?: string
+    template?: Record<string, any>
+  }) => api.post<unknown, ApiResponse>('/notify/templates/test-send', data)
 }
 
 // 仪表盘 API

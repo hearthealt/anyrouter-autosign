@@ -8,7 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 from ipaddress import ip_address
 from secrets import token_urlsafe
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete
@@ -95,37 +95,104 @@ class WeChatNotice:
     summary: WeChatSignSummary | None = None
     account_results: list[dict] = field(default_factory=list)
     kind: Literal["generic", "health", "test"] = "generic"
+    show_real_names: bool = False
+    subtitle: str = ""
+    header_text: str = ""
+    footer_text: str = ""
+    suggestion: str = ""
+    facts: list[dict[str, Any]] = field(default_factory=list)
+    show_platform: bool = True
+    show_reward: bool = True
+    show_balance: bool = True
+    show_failure_reason: bool = True
+    show_only_failed: bool = False
+    max_accounts: int = 100
     _detail_token: str | None = field(init=False, default=None, repr=False)
 
     def _shared_payload(self) -> dict:
-        # Only save the fields intended for recipients. Raw account names and upstream
-        # messages stay in the panel and are never included in the share snapshot.
+        if not self.show_real_names:
+            # 默认脱敏模式：不把真实账号名和原始上游报错写入公开只读快照。
+            accounts = []
+            account_label = "演示账号" if self.kind == "test" else "账号"
+            for index, result in enumerate(self.account_results, 1):
+                status = "already_signed" if result["already_signed"] else "success" if result["success"] else "failed"
+                message = ""
+                if status == "failed":
+                    message = _failure_hint(result.get("message") or "")
+                    if message and self.kind == "test":
+                        message = f"模拟失败：{message}"
+                elif status == "success":
+                    amount = result.get("reward_display") or ""
+                    if result.get("reward_quota", 0) > 0 and len(amount) <= 20 and REWARD_AMOUNT.fullmatch(amount):
+                        message = f"+{amount}"
+                accounts.append({
+                    "name": f"{account_label} {index:02d}",
+                    "status": status,
+                    "message": message,
+                })
+            health = self.kind == "health"
+            return {
+                "title": "账号凭证异常" if health else self.title,
+                "sent_at": self.sent_at.isoformat(timespec="seconds"),
+                "summary": asdict(self.summary) if self.summary else None,
+                "accounts": accounts,
+                "content": "请检查账号凭证后重试。" if health else "",
+            }
+
+        # 用户在通知模板中显式启用展示真实明细
         accounts = []
-        account_label = "演示账号" if self.kind == "test" else "账号"
+        omitted = 0
+        filtered_rows = []
         for index, result in enumerate(self.account_results, 1):
-            status = "already_signed" if result["already_signed"] else "success" if result["success"] else "failed"
+            status = "already_signed" if result.get("already_signed") else "success" if result.get("success") else "failed"
+            if self.show_only_failed and status != "failed":
+                continue
+            filtered_rows.append((index, status, result))
+        filtered_rows.sort(key=lambda pair: {"failed": 0, "success": 1, "already_signed": 2}.get(pair[1], 3))
+        if len(filtered_rows) > self.max_accounts:
+            omitted = len(filtered_rows) - self.max_accounts
+            filtered_rows = filtered_rows[:self.max_accounts]
+
+        for index, status, result in filtered_rows:
+            name = str(result.get("username") or f"账号 {index:02d}").strip()
             message = ""
-            if status == "failed":
-                message = _failure_hint(result.get("message") or "")
-                if message and self.kind == "test":
-                    message = f"模拟失败：{message}"
-            elif status == "success":
-                amount = result.get("reward_display") or ""
-                if result.get("reward_quota", 0) > 0 and len(amount) <= 20 and REWARD_AMOUNT.fullmatch(amount):
-                    message = f"+{amount}"
-            accounts.append({
-                "name": f"{account_label} {index:02d}",
+            if status == "failed" and self.show_failure_reason:
+                message = str(result.get("message") or "").strip()[:300]
+            elif status == "success" and self.show_reward:
+                amount = str(result.get("reward_display") or "").strip()
+                if result.get("reward_quota", 0) > 0 and amount:
+                    message = amount if amount.startswith(("+", "-")) else f"+{amount}"
+            item: dict[str, Any] = {
+                "name": name,
                 "status": status,
                 "message": message,
-            })
-        health = self.kind == "health"
-        return {
-            "title": "账号凭证异常" if health else self.title,
+            }
+            if self.show_platform and result.get("platform_name"):
+                item["platform"] = str(result["platform_name"]).strip()[:60]
+            if self.show_balance and result.get("balance_display"):
+                item["balance"] = str(result["balance_display"]).strip()[:40]
+            if result.get("retry_count"):
+                item["retry_count"] = int(result["retry_count"])
+            accounts.append(item)
+
+        payload: dict[str, Any] = {
+            "title": self.title,
             "sent_at": self.sent_at.isoformat(timespec="seconds"),
             "summary": asdict(self.summary) if self.summary else None,
             "accounts": accounts,
-            "content": "请检查账号凭证后重试。" if health else "",
+            "content": self.header_text,
         }
+        if self.subtitle:
+            payload["subtitle"] = self.subtitle
+        if self.facts:
+            payload["facts"] = self.facts
+        if self.suggestion:
+            payload["suggestion"] = self.suggestion
+        if self.footer_text:
+            payload["footer"] = self.footer_text
+        if omitted:
+            payload["omitted_accounts"] = omitted
+        return payload
 
     def detail_url(self, db: Session, origin: str) -> str:
         if not origin or (self.summary is None and self.kind != "health"):

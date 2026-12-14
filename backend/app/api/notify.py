@@ -19,16 +19,19 @@ from app.schemas import (
 from app.services import NotifyFactory
 from app.services.audit import log_action
 from app.api.deps import get_current_user
+from app.api.notify_templates import templates_router
 from app.api.notify_wechat import binding_router
 from app.services.notify.providers import (
     MANAGED_TYPES, PROVIDER_LABELS, MANAGED_EMAIL, WECHAT_MP, create_channel_notifier,
     get_provider, provider_ready, valid_email, valid_openid,
 )
+from app.services.notify.templates import build_test_notification, has_custom_template
 from app.services.notify.wechat_binding import get_binding
 from app.services.notify.wechat_mp import WeChatMPNotify
 
 router = APIRouter(prefix="/notify", tags=["推送管理"])
 router.include_router(binding_router)
+router.include_router(templates_router)
 
 
 def _managed_config(db: Session, kind: str, config: dict, user_id: int) -> dict:
@@ -319,7 +322,16 @@ def test_channel(channel_id: int, db: Session = Depends(get_db)):
     try:
         config = json.loads(channel.config)
         notifier = create_channel_notifier(db, channel.type, config)
-        success = notifier.test(db) if isinstance(notifier, WeChatMPNotify) else notifier.test()
+        message, wechat_notice = build_test_notification(
+            db,
+            channel_name=channel.name,
+            channel_type=channel.type,
+        )
+        if isinstance(notifier, WeChatMPNotify):
+            success = notifier.send_notice(wechat_notice, db) if has_custom_template(db, "test") else notifier.test(db)
+        else:
+            extra = {"to_email": config.get("to_email") or config.get("username")} if channel.type == "email" else {}
+            success = notifier.send_message(message, extra)
 
         if success:
             return ApiResponse(success=True, message="测试消息发送成功")

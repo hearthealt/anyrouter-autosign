@@ -56,8 +56,12 @@ class WeChatMPNotify(NotifyBase):
             result = _sign_result_keyword(notice.summary, is_test=notice.kind == "test")
             info = _sign_summary_keyword(notice.summary, detail_url)
         elif notice.kind == "health":
-            result = "凭证异常"
-            info = "查看原因" if detail_url else "请检查账号凭证"
+            if notice.show_real_names:
+                result = notice.title
+                info = "点击查看详情" if detail_url else "请尽快核查处理"
+            else:
+                result = "凭证异常"
+                info = "查看原因" if detail_url else "请检查账号凭证"
         else:
             result = notice.title.split(" - ", 1)[0]
             info = "点击查看详情" if detail_url else "AnyRouter 通知"
